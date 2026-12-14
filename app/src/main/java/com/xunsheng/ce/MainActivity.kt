@@ -34,7 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.xunsheng.ce.data.StatsStore
+import com.xunsheng.ce.data.StatsHolder
 import com.xunsheng.ce.player.PlayerHolder
 import com.xunsheng.ce.ui.Accent
 import com.xunsheng.ce.ui.Bg
@@ -71,7 +71,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppRoot() {
     val ctx = LocalContext.current
-    val store = remember { StatsStore(ctx.applicationContext) }
+    val store = remember { StatsHolder.of(ctx) }
     val holder = remember { PlayerHolder(ctx.applicationContext) }
     val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var tab by rememberSaveable { mutableIntStateOf(0) }

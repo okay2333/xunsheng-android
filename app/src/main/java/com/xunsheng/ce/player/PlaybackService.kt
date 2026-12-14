@@ -2,14 +2,19 @@ package com.xunsheng.ce.player
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.xunsheng.ce.MainActivity
 import com.xunsheng.ce.R
+import com.xunsheng.ce.data.StatsHolder
 
 /**
  * 后台播放服务：Media3 ExoPlayer + MediaSession。
@@ -21,6 +26,45 @@ class PlaybackService : MediaSessionService() {
 
     private var player: ExoPlayer? = null
     private var session: MediaSession? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var retries = 0
+    private var followPending = false
+
+    // 收听时长计数：真正的播放每秒 +1，连续满 5 秒记一次；界面关掉也照记
+    private var accSec = 0.0
+    private var sessionSec = 0
+    private var counted = false
+
+    /** 每 120ms 校一次位置：单句回卷 / 跟读留白都在这跑，界面关掉也不受影响 */
+    private val ticker = object : Runnable {
+        override fun run() {
+            handler.postDelayed(this, 120)
+            val p = player ?: return
+            runCatching {
+                enforceLoop(p)
+                countListening(p)
+            }
+        }
+    }
+
+    private fun countListening(p: ExoPlayer) {
+        if (!p.isPlaying) {
+            sessionSec = 0
+            counted = false
+            return
+        }
+        accSec += 0.12
+        if (accSec < 1.0) return
+        accSec -= 1.0
+        val store = StatsHolder.of(this)
+        store.addSecond(2, LoopBus.lesson)
+        sessionSec++
+        if (sessionSec >= 5 && !counted) {
+            store.addCount(2, LoopBus.lesson)
+            counted = true
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -35,6 +79,37 @@ class PlaybackService : MediaSessionService() {
             setHandleAudioBecomingNoisy(true)
         }
         player = p
+
+        // 整课循环交给 ExoPlayer 自己 repeat，永远不会停在文件尾
+        p.repeatMode = Player.REPEAT_MODE_ALL
+
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) retries = 0
+                if (playbackState == Player.STATE_ENDED) {
+                    // 单句 / 跟读：万一还是走到文件尾，拉回锁定句
+                    if (LoopBus.mode == LoopBus.ONE || LoopBus.mode == LoopBus.FOLLOW) {
+                        p.seekTo(LoopBus.lines.getOrNull(LoopBus.anchor) ?: 0L)
+                        p.play()
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                // 网络抖一下就死掉是最烦的，重试三次再说
+                if (retries < 3) {
+                    retries++
+                    val t = LoopBus.lines.getOrNull(LoopBus.anchor) ?: 0L
+                    handler.postDelayed({
+                        runCatching {
+                            p.prepare()
+                            p.seekTo(t)
+                            p.play()
+                        }
+                    }, 700L * retries)
+                }
+            }
+        })
 
         val openApp = PendingIntent.getActivity(
             this,
@@ -56,6 +131,50 @@ class PlaybackService : MediaSessionService() {
             .build()
         notifier.setSmallIcon(R.drawable.ic_stat_xunsheng)
         setMediaNotificationProvider(notifier)
+
+        handler.post(ticker)
+    }
+
+    private fun enforceLoop(p: ExoPlayer) {
+        val mode = LoopBus.mode
+        val want = if (mode == LoopBus.BOOK) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+        if (p.repeatMode != want) p.repeatMode = want
+        if (mode == LoopBus.OFF || mode == LoopBus.BOOK) return
+
+        val arr = LoopBus.lines
+        if (arr.isEmpty() || followPending) return
+        if (!p.isPlaying || p.playbackState != Player.STATE_READY) return
+
+        val i = LoopBus.anchor.coerceIn(0, arr.size - 1)
+        val start = arr[i]
+        var end = if (i + 1 < arr.size) arr[i + 1] else p.duration
+        if (end <= start) end = start + 8000
+        val pos = p.currentPosition
+
+        when (mode) {
+            LoopBus.ONE -> {
+                if (pos >= end - 40 || pos < start - 600) {
+                    p.seekTo(start)
+                    if (!p.playWhenReady) p.play()
+                }
+            }
+            LoopBus.FOLLOW -> {
+                if (pos >= end - 40) {
+                    p.pause()
+                    followPending = true
+                    // 留白 = 句长 ×1.2，最少 0.8s
+                    val stay = maxOf(800L, (end - start) * 6 / 5)
+                    handler.postDelayed({
+                        followPending = false
+                        val nx = if (i + 1 < arr.size) i + 1 else 0
+                        LoopBus.anchor = nx
+                        runCatching { p.seekTo(arr[nx]) }
+                        p.play()
+                        LoopBus.onAnchor?.invoke(nx)
+                    }, stay)
+                }
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -69,6 +188,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         session?.run {
             player.release()
             release()

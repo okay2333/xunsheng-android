@@ -1,6 +1,7 @@
 package com.xunsheng.ce.ui
 
 import android.content.SharedPreferences
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +46,6 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,12 +68,23 @@ import com.xunsheng.ce.data.LrcLine
 import com.xunsheng.ce.data.StatsStore
 import com.xunsheng.ce.data.fmtTime
 import com.xunsheng.ce.data.parseLrc
+import com.xunsheng.ce.player.LoopBus
 import com.xunsheng.ce.player.PlayerHolder
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 
 enum class LoopMode(val label: String) {
-    BOOK("整课循环"), ONE("单句循环"), FOLLOW("跟读留白"), OFF("不循环")
+    BOOK("整课循环"), ONE("单句循环"), FOLLOW("跟读留白"), OFF("不循环");
+
+    val code: Int
+        get() = when (this) {
+            BOOK -> LoopBus.BOOK
+            ONE -> LoopBus.ONE
+            FOLLOW -> LoopBus.FOLLOW
+            OFF -> LoopBus.OFF
+        }
 }
 
 /** 字幕三态：中英 / 仅英 / 仅中（不再有模糊档） */
@@ -109,7 +120,8 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
     }
     var lessonMenu by remember { mutableStateOf(false) }
 
-    val loopNow = rememberUpdatedState(loop)
+    // 任何「跳到某一句」的动作都要同步给服务，单句循环才不会跑到别的句
+    val lockTo: (Int) -> Unit = { i -> anchor = i; LoopBus.anchor = i }
     val listState = rememberLazyListState()
     val lesson = nce.units.getOrNull(lessonIndex)
 
@@ -130,16 +142,31 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
             .setAlbumTitle("第 ${lessonIndex + 1} 课 / 共 ${nce.units.size} 课")
             .setArtworkUri(Cover.uri(ctx))
             .build()
+        // 有本地缓存就播文件（seek 零延迟），没有先用在线地址，随后后台补缓存
+        val remote = DataRepository.audioUrl(nce.base, u.file)
+        val local = DataRepository.cachedAudio(ctx, u.file)
         c.setMediaItem(
             MediaItem.Builder()
-                .setUri(DataRepository.audioUrl(nce.base, u.file))
+                .setUri(local?.let { Uri.fromFile(it) } ?: Uri.parse(remote))
                 .setMediaMetadata(meta)
                 .build()
         )
         c.prepare()
         c.playbackParameters = PlaybackParameters(speed)
         c.playWhenReady = false
+        LoopBus.update(loop.code, lines.map { (it.time * 1000).toLong() }.toLongArray())
+        LoopBus.anchor = 0
+        LoopBus.lesson = lessonIndex
         prefs.edit().putInt("lesson", lessonIndex).apply()
+    }
+
+    // 首次打开一课时把整课 mp3 拉进缓存，后面循环 / 拖动都不走网络
+    LaunchedEffect(lessonIndex) {
+        val u = nce.units.getOrNull(lessonIndex) ?: return@LaunchedEffect
+        if (DataRepository.cachedAudio(ctx, u.file) != null) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            DataRepository.downloadAudio(ctx, DataRepository.audioUrl(nce.base, u.file), u.file)
+        }
     }
 
     DisposableEffect(controller) {
@@ -153,83 +180,34 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
                 if (state == Player.STATE_READY && c.duration > 0) {
                     durationSec = c.duration / 1000.0
                 }
-                if (state == Player.STATE_ENDED) {
-                    when (loopNow.value) {
-                        LoopMode.BOOK, LoopMode.FOLLOW -> {
-                            anchor = 0
-                            c.seekTo(0)
-                            c.play()
-                        }
-                        else -> Unit
-                    }
-                }
+                // 循环回卷统一由 PlaybackService 处理（界面关掉也照常循环）
             }
         }
         c.addListener(listener)
-        onDispose { c.removeListener(listener) }
+        // 跟读留白由服务推进 anchor，回写给界面做高亮
+        LoopBus.onAnchor = { i ->
+            anchor = i
+            currentIndex = i
+        }
+        onDispose {
+            c.removeListener(listener)
+            LoopBus.onAnchor = null
+        }
     }
 
     // 计时 / 计数 / 循环推进
     LaunchedEffect(controller, lessonIndex) {
         val c: MediaController = controller ?: return@LaunchedEffect
-        var acc = 0.0
-        var sessionSec = 0
-        var counted = false
         while (true) {
             delay(200)
             if (c.isPlaying) {
                 val pos = c.currentPosition / 1000.0
                 posSec = pos
                 if (c.duration > 0) durationSec = c.duration / 1000.0
-                acc += 0.2
-                if (acc >= 1.0) {
-                    acc -= 1.0
-                    store.addSecond(2, lessonIndex)
-                    sessionSec++
-                    if (sessionSec >= 5 && !counted) {
-                        store.addCount(2, lessonIndex)
-                        counted = true
-                    }
-                }
-                when (loop) {
-                    LoopMode.ONE -> {
-                        val a = lines.getOrNull(anchor)
-                        if (a != null) {
-                            val end = if (anchor + 1 < lines.size) lines[anchor + 1].time
-                            else if (c.duration > 0) c.duration / 1000.0 else a.time + 8
-                            if (pos >= end - 0.06 || pos < a.time - 0.4) {
-                                c.seekTo((a.time * 1000).toLong())
-                            }
-                            if (currentIndex != anchor) currentIndex = anchor
-                        }
-                    }
-                    LoopMode.FOLLOW -> {
-                        val a = lines.getOrNull(anchor)
-                        if (a != null) {
-                            val end = if (anchor + 1 < lines.size) lines[anchor + 1].time
-                            else if (c.duration > 0) c.duration / 1000.0 else a.time + 8
-                            if (currentIndex != anchor) currentIndex = anchor
-                            if (pos >= end - 0.06) {
-                                c.pause()
-                                val stay = max(800L, ((end - a.time) * 1200).toLong())
-                                delay(stay)
-                                anchor = if (anchor + 1 < lines.size) anchor + 1 else 0
-                                lines.getOrNull(anchor)?.let { c.seekTo((it.time * 1000).toLong()) }
-                                currentIndex = anchor
-                                c.play()
-                            }
-                        }
-                    }
-                    else -> {
-                        val i = lines.indexOfLast { it.time <= pos + 0.02 }
-                        if (i != currentIndex) currentIndex = i
-                    }
-                }
-            } else {
-                if (sessionSec > 0) {
-                    sessionSec = 0
-                    counted = false
-                }
+                val i = lines.indexOfLast { it.time <= pos + 0.02 }
+                // 单句 / 跟读时高亮锁在 anchor 上，不跟着播放时间前移
+                val shown = if (loop == LoopMode.ONE || loop == LoopMode.FOLLOW) anchor else i
+                if (shown != currentIndex) currentIndex = shown
             }
         }
     }
@@ -331,7 +309,7 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (active) AccentSoft else Color.Transparent)
                         .clickable {
-                            anchor = i
+                            lockTo(i)
                             currentIndex = i
                             controller?.seekTo((line.time * 1000).toLong())
                             controller?.play()
@@ -374,7 +352,7 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
                             posSec = v.toDouble()
                             val i = lines.indexOfLast { it.time <= v + 0.02 }
                             if (i >= 0) {
-                                anchor = i
+                                lockTo(i)
                                 currentIndex = i
                             }
                         }
@@ -398,7 +376,7 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
                     RoundButton(Icons.Filled.SkipPrevious, 46) {
                         val i = if (currentIndex > 0) currentIndex - 1 else 0
                         lines.getOrNull(i)?.let {
-                            anchor = i
+                            lockTo(i)
                             currentIndex = i
                             controller?.seekTo((it.time * 1000).toLong())
                             controller?.play()
@@ -423,7 +401,7 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
                     RoundButton(Icons.Filled.SkipNext, 46) {
                         val i = (currentIndex + 1).coerceIn(0, max(0, lines.size - 1))
                         lines.getOrNull(i)?.let {
-                            anchor = i
+                            lockTo(i)
                             currentIndex = i
                             controller?.seekTo((it.time * 1000).toLong())
                             controller?.play()
@@ -438,10 +416,13 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
                         loop = LoopMode.entries[(loop.ordinal + 1) % LoopMode.entries.size]
                         prefs.edit().putString("loop", loop.name).apply()
                         anchor = if (currentIndex >= 0) currentIndex else 0
+                        LoopBus.update(loop.code, lines.map { (it.time * 1000).toLong() }.toLongArray())
+                        LoopBus.anchor = anchor
                         if (loop == LoopMode.ONE) {
                             lines.getOrNull(anchor)?.let {
                                 controller?.seekTo((it.time * 1000).toLong())
                                 currentIndex = anchor
+                                controller?.play()
                             }
                         }
                     }
