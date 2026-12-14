@@ -232,11 +232,10 @@ fun VocabScreen() {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            VoiceChip(if (speaker.uk) "英音" else "美音 ▾") {
+            VoiceChip(if (speaker.uk) "英音" else "美音") {
                 speaker.uk = !speaker.uk
                 flags.edit().putBoolean("accent", speaker.uk).apply()
             }
-            VoiceChip("真人发音") { }
             Spacer(Modifier.weight(1f))
             Text("共 ${list.size} 词", fontSize = 11.sp, color = Dim2)
         }
