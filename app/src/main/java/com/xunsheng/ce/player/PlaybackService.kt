@@ -1,4 +1,4 @@
-package com.nce.study.player
+package com.xunsheng.ce.player
 
 import android.content.Intent
 import androidx.media3.common.AudioAttributes

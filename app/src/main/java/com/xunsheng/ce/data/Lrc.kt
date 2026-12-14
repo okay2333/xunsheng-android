@@ -1,4 +1,4 @@
-package com.nce.study.data
+package com.xunsheng.ce.data
 
 /**
  * LRC 行格式：`[mm:ss.xx]English sentence | 中文翻译`

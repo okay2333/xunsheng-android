@@ -5,15 +5,15 @@ plugins {
 }
 
 android {
-    namespace = "com.nce.study"
+    namespace = "com.xunsheng.ce"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.nce.study"
+        applicationId = "com.xunsheng.ce"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {

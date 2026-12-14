@@ -1,4 +1,4 @@
-package com.nce.study.player
+package com.xunsheng.ce.player
 
 import android.content.ComponentName
 import android.content.Context
