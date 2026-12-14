@@ -31,6 +31,9 @@ class PlaybackService : MediaSessionService() {
     private var retries = 0
     private var followPending = false
 
+    // 卡住自愈：该播却没在播（seek 卡住 / 缓冲假死）时，连续几次就推一把
+    private var stuckTicks = 0
+
     // 收听时长计数：真正的播放每秒 +1，连续满 5 秒记一次；界面关掉也照记
     private var accSec = 0.0
     private var sessionSec = 0
@@ -42,6 +45,7 @@ class PlaybackService : MediaSessionService() {
             handler.postDelayed(this, 120)
             val p = player ?: return
             runCatching {
+                selfHeal(p)
                 enforceLoop(p)
                 countListening(p)
             }
@@ -133,6 +137,23 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(notifier)
 
         handler.post(ticker)
+    }
+
+    private fun selfHeal(p: ExoPlayer) {
+        if (LoopBus.mode == LoopBus.OFF) {
+            stuckTicks = 0
+            return
+        }
+        val shouldPlay = p.playWhenReady && p.playbackState == Player.STATE_READY
+        if (shouldPlay && !p.isPlaying) {
+            stuckTicks++
+            if (stuckTicks >= 5) {   // ≈0.6s 都没动，直接推一把
+                stuckTicks = 0
+                runCatching { p.play() }
+            }
+        } else {
+            stuckTicks = 0
+        }
     }
 
     private fun enforceLoop(p: ExoPlayer) {

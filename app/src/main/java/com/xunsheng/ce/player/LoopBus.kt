@@ -26,6 +26,10 @@ object LoopBus {
     @Volatile
     var lines: LongArray = LongArray(0)
 
+    /** 服务里当前已装载的课，避免切 tab 回来时重新装载、把播放位置清掉 */
+    @Volatile
+    var loadedLesson: Int = -1
+
     /** 当前课文下标（统计记账用，服务在后台也能记到对的课） */
     @Volatile
     var lesson: Int = 0

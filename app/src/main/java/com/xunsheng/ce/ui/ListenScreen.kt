@@ -2,7 +2,9 @@ package com.xunsheng.ce.ui
 
 import android.content.SharedPreferences
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -125,16 +127,24 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
     val listState = rememberLazyListState()
     val lesson = nce.units.getOrNull(lessonIndex)
 
-    // 换课：重设音源与字幕
+    // 换课：重设音源与字幕（同一课切 tab 回来不重载，播放不中断）
     LaunchedEffect(controller, lessonIndex) {
         val c = controller ?: return@LaunchedEffect
         val u = nce.units.getOrNull(lessonIndex) ?: return@LaunchedEffect
         lines = parseLrc(u.lrc)
+        seekPreview = null
+        LoopBus.lesson = lessonIndex
+        if (LoopBus.loadedLesson == lessonIndex && c.mediaItemCount > 0) {
+            // 已经装着这一课：只把句子表同步过去，别动播放进度
+            LoopBus.update(loop.code, lines.map { (it.time * 1000).toLong() }.toLongArray())
+            posSec = c.currentPosition / 1000.0
+            if (c.duration > 0) durationSec = c.duration / 1000.0
+            return@LaunchedEffect
+        }
         currentIndex = -1
         anchor = 0
         posSec = 0.0
         durationSec = 0.0
-        seekPreview = null
         // 带上标题 / 副标题 / 封面，锁屏和通知栏才有像网易云那样的媒体卡片
         val meta = MediaMetadata.Builder()
             .setTitle("第 ${pad2(lessonIndex + 1)} 课  ${DataRepository.shortTitle(u.title)}")
@@ -156,7 +166,7 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
         c.playWhenReady = false
         LoopBus.update(loop.code, lines.map { (it.time * 1000).toLong() }.toLongArray())
         LoopBus.anchor = 0
-        LoopBus.lesson = lessonIndex
+        LoopBus.loadedLesson = lessonIndex
         prefs.edit().putInt("lesson", lessonIndex).apply()
     }
 
@@ -218,6 +228,42 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
 
     Column(Modifier.fillMaxSize().background(Bg)) {
 
+        /* ---------- 课本切换：四册都在，暂时只有第二册有音频 ---------- */
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            (1..4).forEach { b ->
+                val on = b == 2
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (on) AccentSoft else Bg2,
+                    modifier = Modifier
+                        .border(
+                            1.dp,
+                            if (on) Accent.copy(alpha = 0.45f) else Line,
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable {
+                            if (!on) Toast.makeText(
+                                ctx,
+                                "第${b}册音频还没接进来，当前只有第二册能听；其他册可在统计页手工记账",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                ) {
+                    Text(
+                        "第${b}册",
+                        fontSize = 11.5.sp,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (on) Accent else Dim2,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
         /* ---------- 课头：课号 + 标题下拉（直接选课）+ 前后课 ---------- */
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 6.dp),
@@ -231,8 +277,9 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
                         Row(
                             Modifier
                                 .clip(RoundedCornerShape(8.dp))
+                                .background(AccentSoft)
                                 .clickable { lessonMenu = true }
-                                .padding(end = 2.dp),
+                                .padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
