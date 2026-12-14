@@ -38,6 +38,14 @@ object LoopBus {
     @Volatile
     var lesson: Int = 0
 
+    /** 当前课的在线音频地址（本地缓存坏了时用它兜底） */
+    @Volatile
+    var remoteUrl: String? = null
+
+    /** 播放出错要提示界面（null 表示没有错误） */
+    @Volatile
+    var onError: ((String) -> Unit)? = null
+
     /** 跟读留白由服务推进 anchor 后，回调界面同步高亮 */
     @Volatile
     var onAnchor: ((Int) -> Unit)? = null

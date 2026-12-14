@@ -57,11 +57,41 @@ object DataRepository {
     private fun audioName(book: Int, file: String): String =
         "$book-" + file.replace(Regex("[^A-Za-z0-9._-]"), "_")
 
-    /** 有缓存就返回本地文件（>8KB 才算完整） */
+    /**
+     * 有缓存就返回本地文件。除了 >8KB，还要跟下载时记下的 Content-Length 对上：
+     * 以前只判大小，一次断流留下的半截文件会被当成好的，之后每次播到断点就报错、永远播不动。
+     */
     fun cachedAudio(ctx: Context, book: Int, file: String): File? {
-        val f = File(audioDir(ctx), audioName(book, file) + ".mp3")
-        return if (f.length() > 8192) f else null
+        val dir = audioDir(ctx)
+        val f = File(dir, audioName(book, file) + ".mp3")
+        if (f.length() <= 8192) return null
+        val meta = File(dir, audioName(book, file) + ".len")
+        if (meta.exists()) {
+            val want = runCatching { meta.readText().trim().toLong() }.getOrDefault(-1L)
+            if (want > 0 && f.length() != want) {
+                f.delete(); meta.delete()
+                return null
+            }
+        }
+        return f
     }
+
+    /** 丢掉某一课的缓存（播放报错时调用） */
+    fun dropCache(ctx: Context, book: Int, file: String) {
+        runCatching {
+            val dir = audioDir(ctx)
+            val n = audioName(book, file)
+            File(dir, "$n.mp3").delete()
+            File(dir, "$n.len").delete()
+        }
+    }
+
+    fun dropAllCache(ctx: Context): Int = runCatching {
+        val dir = audioDir(ctx)
+        var n = 0
+        dir.listFiles()?.forEach { if (it.delete()) n++ }
+        n
+    }.getOrDefault(0)
 
     /** 阻塞下载，返回落盘文件；失败返回 null（调用方继续用在线地址） */
     fun downloadAudio(ctx: Context, book: Int, url: String, file: String): File? = runCatching {
@@ -85,11 +115,18 @@ object DataRepository {
             tmp.delete()
             return null
         }
+        // 有 Content-Length 就必须长度对得上，否则算下载没完成
+        val want = conn.contentLengthLong
+        if (want > 0 && tmp.length() != want) {
+            tmp.delete()
+            return null
+        }
         dst.delete()
         if (!tmp.renameTo(dst)) {
             tmp.delete()
             return null
         }
+        if (want > 0) File(dir, audioName(book, file) + ".len").writeText(want.toString())
         dst
     }.getOrNull()
 

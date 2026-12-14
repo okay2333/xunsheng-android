@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.MediaItem
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -100,6 +101,20 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                // 本地缓存坏了（半截文件、换机后残留）就删掉它，改用在线地址，不让它卡死在 file:// 上
+                val uri = p.currentMediaItem?.localConfiguration?.uri
+                val remote = LoopBus.remoteUrl
+                if (uri != null && uri.scheme.equals("file", true) && remote != null) {
+                    runCatching { uri.path?.let { java.io.File(it).delete() } }
+                    val pos = p.currentPosition.coerceAtLeast(0)
+                    runCatching {
+                        p.setMediaItem(MediaItem.fromUri(remote))
+                        p.prepare()
+                        p.seekTo(pos)
+                    }
+                    retries = 0
+                    return
+                }
                 // 网络抖一下就死掉是最烦的，重试三次再说
                 if (retries < 3) {
                     retries++
@@ -111,6 +126,9 @@ class PlaybackService : MediaSessionService() {
                             p.play()
                         }
                     }, 700L * retries)
+                } else {
+                    retries = 0
+                    LoopBus.onError?.invoke("音频加载失败，请检查网络后重试")
                 }
             }
         })

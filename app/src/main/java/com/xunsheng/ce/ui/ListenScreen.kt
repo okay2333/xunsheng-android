@@ -118,6 +118,7 @@ fun ListenScreen(
     /** 单句循环 / 跟读留白锁定的那一句 */
     var anchor by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(false) }
+    var errMsg by remember { mutableStateOf<String?>(null) }
     var durationSec by remember { mutableDoubleStateOf(0.0) }
     var posSec by remember { mutableDoubleStateOf(0.0) }
     var seekPreview by remember { mutableStateOf<Float?>(null) }
@@ -165,6 +166,7 @@ fun ListenScreen(
             .build()
         // 有本地缓存就播文件（seek 零延迟），没有先用在线地址，随后后台补缓存
         val remote = DataRepository.audioUrl(DataRepository.base(ctx), u.file)
+        LoopBus.remoteUrl = remote
         val local = DataRepository.cachedAudio(ctx, book, u.file)
         c.setMediaItem(
             MediaItem.Builder()
@@ -213,9 +215,11 @@ fun ListenScreen(
             anchor = i
             currentIndex = i
         }
+        LoopBus.onError = { msg -> errMsg = msg }
         onDispose {
             c.removeListener(listener)
             LoopBus.onAnchor = null
+            LoopBus.onError = null
         }
     }
 
@@ -323,6 +327,37 @@ fun ListenScreen(
                 onClick = { lessonIndex = (lessonIndex + 1) % max(1, units.size) },
                 enabled = units.isNotEmpty()
             ) { Icon(Icons.Filled.ChevronRight, "下一课", tint = Dim) }
+        }
+
+        /* ---------- 播放失败提示（缓存坏了 / 网络断了） ---------- */
+        errMsg?.let { msg ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFFFFF1F0))
+                    .clickable {
+                        errMsg = null
+                        controller?.let { c ->
+                            val u = units.getOrNull(lessonIndex)
+                            if (u != null) {
+                                DataRepository.dropCache(ctx, book, u.file)
+                                LoopBus.remoteUrl = DataRepository.audioUrl(DataRepository.base(ctx), u.file)
+                                c.setMediaItem(
+                                    androidx.media3.common.MediaItem.fromUri(LoopBus.remoteUrl!!)
+                                )
+                                c.prepare()
+                                c.play()
+                            }
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("⚠", fontSize = 12.sp, color = Color(0xFFD14343))
+                Spacer(Modifier.width(7.dp))
+                Text(msg, fontSize = 12.sp, color = Color(0xFFD14343), modifier = Modifier.weight(1f))
+                Text("重试", fontSize = 12.sp, color = Accent, fontWeight = FontWeight.SemiBold)
+            }
         }
 
         /* ---------- 字幕 ---------- */
