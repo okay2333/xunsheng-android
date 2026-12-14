@@ -1,6 +1,10 @@
-# 精听 · 新概念英语第二册 + 雅思词汇（Android）
+# 循声 · 新概念英语第二册 + 雅思词汇（Android）
+
+**循声（XUNSHENG）** —— 一句一句，听到会。
 
 Kotlin + Jetpack Compose 原生实现，功能与网页版一致，但多了后台 / 锁屏播放。
+桌面图标：`app/src/main/res/mipmap-*/ic_launcher.png`（48/72/96/144/192）。
+
 
 ## 功能
 
