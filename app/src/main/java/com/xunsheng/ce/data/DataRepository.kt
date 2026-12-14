@@ -130,6 +130,13 @@ object DataRepository {
         dst
     }.getOrNull()
 
+    /** 课文音频（自建镜像，按册 + 课序编号）：nce/2/15.mp3 */
+    fun nceMirror(book: Int, index: Int): String =
+        "https://cdn.jsdelivr.net/gh/okay2333/xunsheng-audio/nce/$book/%02d.mp3".format(index)
+
+    fun nceMirrorPages(book: Int, index: Int): String =
+        "https://okay2333.github.io/xunsheng-audio/nce/$book/%02d.mp3".format(index)
+
     /** 同一地址的 http 版本：个别网络下 https 证书 / 握手有问题时用它兜底 */
     fun audioUrlHttp(base: String, file: String): String =
         audioUrl(base, file).replaceFirst("https://", "http://")

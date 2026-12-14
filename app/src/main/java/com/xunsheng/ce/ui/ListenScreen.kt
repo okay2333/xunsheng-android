@@ -165,9 +165,10 @@ fun ListenScreen(
             .setArtworkUri(Cover.uri(ctx))
             .build()
         // 有本地缓存就播文件（seek 零延迟），没有先用在线地址，随后后台补缓存
-        val remote = DataRepository.audioUrl(DataRepository.base(ctx), u.file)
+        // 自建镜像优先（原 nce.mleo.site 已经不再提供音频），再回落 GitHub Pages / 老源站
+        val remote = DataRepository.nceMirror(book, lessonIndex + 1)
         LoopBus.remoteUrl = remote
-        LoopBus.remoteUrlAlt = DataRepository.audioUrlHttp(DataRepository.base(ctx), u.file)
+        LoopBus.remoteUrlAlt = DataRepository.nceMirrorPages(book, lessonIndex + 1)
         val local = DataRepository.cachedAudio(ctx, book, u.file)
         c.setMediaItem(
             MediaItem.Builder()
@@ -191,7 +192,7 @@ fun ListenScreen(
         if (DataRepository.cachedAudio(ctx, book, u.file) != null) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             DataRepository.downloadAudio(
-                ctx, book, DataRepository.audioUrl(DataRepository.base(ctx), u.file), u.file
+                ctx, book, DataRepository.nceMirror(book, lessonIndex + 1), u.file
             )
         }
     }
