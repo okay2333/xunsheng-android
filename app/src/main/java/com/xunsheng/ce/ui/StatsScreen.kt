@@ -59,6 +59,7 @@ fun StatsScreen(store: StatsStore) {
     val data = store.data
 
     var book by remember { mutableIntStateOf(2) }        // 默认第二册
+    var showAll by remember { mutableStateOf(false) }    // 展开全部课次，手动记一笔
     var editIndex by remember { mutableStateOf(-1) }
     var goalDialog by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
@@ -73,11 +74,15 @@ fun StatsScreen(store: StatsStore) {
     val goal = data.goal
     val pct = min(1f, (todaySec / 60f) / goal.toFloat())
 
-    val rows = remember(book, data, units.size) {
-        (0 until max(units.size, 1)).mapNotNull { i ->
+    val recorded = remember(book, data, units.size) {
+        (0 until units.size).filter { i ->
             val s = store.lessonStat(book, i)
-            if (s.sec > 0 || s.count > 0) i to s else null
+            s.sec > 0 || s.count > 0
         }
+    }
+    val rows = remember(book, data, units.size, showAll, recorded.size) {
+        val idxs = if (showAll || recorded.isEmpty()) (0 until units.size).toList() else recorded
+        idxs.map { it to store.lessonStat(book, it) }
     }
 
     LazyColumn(Modifier.fillMaxSize().background(Bg).padding(horizontal = 14.dp)) {
@@ -147,7 +152,7 @@ fun StatsScreen(store: StatsStore) {
                             .weight(1f)
                             .border(1.dp, if (on) Accent else Line, RoundedCornerShape(9.dp))
                             .clip(RoundedCornerShape(9.dp))
-                            .clickable { book = b; editIndex = -1 }
+                            .clickable { book = b; editIndex = -1; showAll = false }
                     ) {
                         Text(
                             (books[b.toString()]?.name ?: "第${b}册").removePrefix("第"),
@@ -169,10 +174,14 @@ fun StatsScreen(store: StatsStore) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("$bookLabel 共 ${store.bookSec(book) / 60} 分钟 · ${store.bookCount(book)} 次",
-                        fontSize = 12.5.sp, color = Body, fontWeight = FontWeight.Medium)
                     Text(
-                        if (book == 2) "第二册可播放，时长次数会自动记" else "本册不能播放，点「改」手工填",
+                        "$bookLabel，共 ${units.size} 课，已记录 ${recorded.size} 课 · " +
+                            "合计 ${store.bookSec(book) / 60} 分钟 / ${store.bookCount(book)} 次",
+                        fontSize = 12.5.sp, color = Body, fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        if (book == 2) "第二册能播放，时长次数自动记；也能手动改"
+                        else "这一册只有课名，点「设置」手工记一笔",
                         fontSize = 11.sp, color = Dim2, modifier = Modifier.padding(top = 2.dp)
                     )
                 }
@@ -180,6 +189,21 @@ fun StatsScreen(store: StatsStore) {
                     modifier = Modifier.clickable { goalDialog = true }.padding(6.dp))
                 Text("备份", fontSize = 12.sp, color = Accent,
                     modifier = Modifier.clickable { backupDialog = true }.padding(6.dp))
+            }
+        }
+
+        if (!showAll && recorded.isNotEmpty() && units.size > recorded.size) {
+            item {
+                Text(
+                    "展开全部 ${units.size} 课，手动记一笔 ›",
+                    fontSize = 12.5.sp,
+                    color = Accent,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAll = true }
+                        .padding(vertical = 10.dp)
+                )
             }
         }
 
@@ -191,6 +215,7 @@ fun StatsScreen(store: StatsStore) {
             }
         } else {
             items(rows) { (idx, st) ->
+                val empty = st.sec == 0L && st.count == 0
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -204,12 +229,21 @@ fun StatsScreen(store: StatsStore) {
                 ) {
                     Text(
                         "${idx + 1}. ${DataRepository.shortTitle(units.getOrNull(idx) ?: "第${idx + 1}课")}",
-                        fontSize = 13.5.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontSize = 13.5.sp,
+                        color = if (empty) Dim else Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Text("${st.sec / 60} 分 · ${st.count} 次", fontSize = 12.sp, color = Dim)
-                    Text("改", fontSize = 11.5.sp, color = Accent,
-                        modifier = Modifier.padding(start = 10.dp))
+                    Text(
+                        if (empty) "未记录" else "${st.sec / 60} 分 · ${st.count} 次",
+                        fontSize = 12.sp, color = Dim
+                    )
+                    Text(
+                        if (empty) "设置" else "改",
+                        fontSize = 11.5.sp, color = Accent,
+                        modifier = Modifier.padding(start = 10.dp)
+                    )
                 }
             }
         }

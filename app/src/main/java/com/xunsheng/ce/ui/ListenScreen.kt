@@ -58,9 +58,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import com.xunsheng.ce.data.Cover
 import com.xunsheng.ce.data.DataRepository
 import com.xunsheng.ce.data.LrcLine
 import com.xunsheng.ce.data.StatsStore
@@ -121,7 +123,19 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
         posSec = 0.0
         durationSec = 0.0
         seekPreview = null
-        c.setMediaItem(MediaItem.fromUri(DataRepository.audioUrl(nce.base, u.file)))
+        // 带上标题 / 副标题 / 封面，锁屏和通知栏才有像网易云那样的媒体卡片
+        val meta = MediaMetadata.Builder()
+            .setTitle("第 ${pad2(lessonIndex + 1)} 课  ${DataRepository.shortTitle(u.title)}")
+            .setArtist("循声 · 新概念英语第二册")
+            .setAlbumTitle("第 ${lessonIndex + 1} 课 / 共 ${nce.units.size} 课")
+            .setArtworkUri(Cover.uri(ctx))
+            .build()
+        c.setMediaItem(
+            MediaItem.Builder()
+                .setUri(DataRepository.audioUrl(nce.base, u.file))
+                .setMediaMetadata(meta)
+                .build()
+        )
         c.prepare()
         c.playbackParameters = PlaybackParameters(speed)
         c.playWhenReady = false
