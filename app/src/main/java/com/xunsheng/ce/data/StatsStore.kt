@@ -27,6 +27,7 @@ class StatsStore(context: Context) {
         private set
 
     private var lastCountAt = 0L
+    private var secSinceSave = 0
 
     private fun load(): StatsData {
         val raw = runCatching {
@@ -68,6 +69,11 @@ class StatsStore(context: Context) {
             lessons = data.lessons + (k to ls.copy(sec = ls.sec + 1)),
             days = data.days + (today to ds.copy(sec = ds.sec + 1))
         )
+        // 以前只在记次数 / 退出时落盘，被杀进程会丢掉最后一截；现在每 20 秒存一次
+        if (++secSinceSave >= 20) {
+            secSinceSave = 0
+            persist(data)
+        }
     }
 
     /** 连续播放满 5 秒调用一次 */
@@ -88,11 +94,11 @@ class StatsStore(context: Context) {
 
     fun flush() = persist(data)
 
-    /** 手动改某一课的时长（分钟）与次数；今日数据同步增减 */
-    fun setLesson(book: Int, index: Int, minutes: Int, count: Int) {
+    /** 手动改某一课的时长（分 + 秒）与次数；今日数据同步增减 */
+    fun setLesson(book: Int, index: Int, minutes: Int, seconds: Int, count: Int) {
         val k = statKey(book, index)
         val old = lessonStat(book, index)
-        val newSec = minutes.coerceAtLeast(0) * 60L
+        val newSec = minutes.coerceAtLeast(0) * 60L + seconds.coerceIn(0, 59)
         val newCount = count.coerceAtLeast(0)
         val today = today()
         val ds = data.days[today] ?: DayStat()

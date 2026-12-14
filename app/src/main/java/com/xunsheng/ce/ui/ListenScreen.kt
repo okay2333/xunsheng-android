@@ -203,8 +203,9 @@ fun ListenScreen(
             }
 
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY && c.duration > 0) {
-                    durationSec = c.duration / 1000.0
+                if (state == Player.STATE_READY) {
+                    if (c.duration > 0) durationSec = c.duration / 1000.0
+                    errMsg = null      // 播上了就把上次的报错条收掉
                 }
                 // 循环回卷统一由 PlaybackService 处理（界面关掉也照常循环）
             }

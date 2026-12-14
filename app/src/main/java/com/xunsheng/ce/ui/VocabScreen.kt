@@ -242,7 +242,10 @@ fun VocabScreen() {
         }
 
         if (cardMode) {
-            WordPager(list = list, mode = mode, speaker = speaker, flags = flags, onChanged = { version++ })
+            // 换章 / 改搜索词都要重建 pager：否则页码还停在上章的几百位，新章词少就直接越界崩
+            androidx.compose.runtime.key(topicIdx, query) {
+                WordPager(list = list, mode = mode, speaker = speaker, flags = flags, onChanged = { version++ })
+            }
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(top = 6.dp)) {
                 items(list) { w ->

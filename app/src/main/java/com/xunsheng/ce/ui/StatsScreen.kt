@@ -237,6 +237,7 @@ fun StatsScreen(
     if (editIndex >= 0) {
         val stat = store.lessonStat(book, editIndex)
         var minText by remember(book, editIndex) { mutableStateOf((stat.sec / 60).toString()) }
+        var secText by remember(book, editIndex) { mutableStateOf((stat.sec % 60).toString()) }
         var cntText by remember(book, editIndex) { mutableStateOf(stat.count.toString()) }
         AlertDialog(
             onDismissRequest = { editIndex = -1 },
@@ -253,6 +254,13 @@ fun StatsScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
+                        value = secText, onValueChange = { secText = it.take(2) },
+                        label = { Text("秒（0–59）") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
                         value = cntText, onValueChange = { cntText = it },
                         label = { Text("播放次数") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -262,7 +270,12 @@ fun StatsScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    store.setLesson(book, editIndex, minText.toIntOrNull() ?: 0, cntText.toIntOrNull() ?: 0)
+                    store.setLesson(
+                        book, editIndex,
+                        minText.toIntOrNull() ?: 0,
+                        secText.toIntOrNull() ?: 0,
+                        cntText.toIntOrNull() ?: 0
+                    )
                     editIndex = -1
                 }) { Text("保存") }
             },
