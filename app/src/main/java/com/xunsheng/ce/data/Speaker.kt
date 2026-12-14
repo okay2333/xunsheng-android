@@ -3,41 +3,61 @@ package com.xunsheng.ce.data
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
 
 /**
- * 单词 / 例句发音：只用在线音，不再调用系统 TTS。
+ * 单词 / 例句 / 整章发音。
  *
- * - 单词：有道词典真人录音（dictvoice，48kHz，音质最好）
- * - 例句：有道对整句会返回 500，所以整句走后端合成音（百度 gettts，支持英美两种口音）
- * - 有道取词失败时同样回落到合成音，保证一定有声音
+ * - 单词：有道词典真人录音（最自然，48kHz）
+ * - 例句：整句合成音（有道的真人接口不接整句，会直接 500）
+ * - 整章朗读：参考项目提供的整章 mp3，单词和例句连着读，音源就是原项目那套
+ *
+ * 全部在线，不再调用系统 TTS。
  */
 class Speaker(context: Context) {
 
     private val app = context.applicationContext
+    private val handler = Handler(Looper.getMainLooper())
     private var mp: MediaPlayer? = null
 
     /** true = 英音，false = 美音 */
     var uk: Boolean = false
+
+    /** 整章朗读是否在放（给界面显示按钮状态） */
+    var chapterPlaying: Boolean = false
+        private set
 
     private fun attr(): AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
-    private fun play(url: String, rate: Float, onFail: () -> Unit) {
+    fun stop() {
+        handler.removeCallbacksAndMessages(null)
+        runCatching { mp?.release() }
+        mp = null
+        chapterPlaying = false
+    }
+
+    private fun play(url: String, onFail: () -> Unit, markChapter: Boolean = false) {
+        stop()
         runCatching {
-            mp?.release()
             val p = MediaPlayer()
             p.setAudioAttributes(attr())
             p.setDataSource(url)
             p.setOnPreparedListener {
-                runCatching { it.playbackParams = it.playbackParams.setSpeed(rate) }
                 mp = it
+                chapterPlaying = markChapter
                 it.start()
+            }
+            p.setOnCompletionListener {
+                chapterPlaying = false
             }
             p.setOnErrorListener { _, _, _ ->
                 runCatching { p.release() }
                 mp = null
+                chapterPlaying = false
                 onFail()
                 true
             }
@@ -53,20 +73,22 @@ class Speaker(context: Context) {
     private fun synth(text: String) =
         "https://fanyi.baidu.com/gettts?lan=${if (uk) "uk" else "en"}&spd=3&source=web&text=${enc(text)}"
 
-    /** 读一个词：真人录音优先，失败回落合成音 */
+    /** 读单词：真人录音，失败回落合成音 */
     fun word(text: String) {
         if (text.isBlank()) return
-        play(youdao(text), 1f) { play(synth(text), 1f) {} }
+        play(youdao(text), onFail = { play(synth(text), onFail = {}) })
     }
 
-    /** 读一句例句：合成音（真人录音接口不支持整句） */
+    /** 读例句：整句合成音 */
     fun sentence(text: String) {
         if (text.isBlank()) return
-        play(synth(text), 1f) {}
+        play(synth(text), onFail = {})
     }
 
-    fun release() {
-        runCatching { mp?.release() }
-        mp = null
+    /** 整章朗读：原项目的整章录音，单词 + 例句一路读下来 */
+    fun chapter(topic: String) {
+        play(DataRepository.chapterUrl(topic), onFail = {}, markChapter = true)
     }
+
+    fun release() = stop()
 }

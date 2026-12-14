@@ -37,6 +37,11 @@ object DataRepository {
 
     fun base(context: Context): String = lib(context).base
 
+    /** 参考项目的整章朗读音频（一章一段，单词和例句连着读） */
+    fun chapterUrl(topic: String): String =
+        "https://okay2333.github.io/my-ielts/vocabulary/audio/" +
+            java.net.URLEncoder.encode(topic, "UTF-8").replace("+", "%20") + ".mp3"
+
     fun vocab(context: Context): VocabData = vocabCache ?: synchronized(this) {
         vocabCache ?: json.decodeFromString<VocabData>(
             context.assets.open("words.json").bufferedReader().use { it.readText() }

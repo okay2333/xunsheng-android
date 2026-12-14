@@ -237,6 +237,12 @@ fun VocabScreen() {
                 flags.edit().putBoolean("accent_uk", speaker.uk).apply()
             }
             VoiceChip("真人发音") { }
+            if (topicIdx >= 0) {
+                VoiceChip("▶ 整章朗读") {
+                    if (speaker.chapterPlaying) speaker.stop()
+                    else speaker.chapter(vocab.topics[topicIdx].name)
+                }
+            }
             Spacer(Modifier.weight(1f))
             Text("共 ${list.size} 词", fontSize = 11.sp, color = Dim2)
         }
