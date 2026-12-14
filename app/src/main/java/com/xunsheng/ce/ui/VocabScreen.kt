@@ -88,7 +88,7 @@ fun VocabScreen() {
 
     val speaker = remember {
         Speaker(ctx.applicationContext).apply {
-            uk = flags.getBoolean("accent_uk", false)
+            uk = flags.getBoolean("accent", false)
         }
     }
     DisposableEffect(Unit) { onDispose { speaker.release() } }
@@ -232,17 +232,11 @@ fun VocabScreen() {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            VoiceChip(if (speaker.uk) "英音" else "美音") {
+            VoiceChip(if (speaker.uk) "英音" else "美音 ▾") {
                 speaker.uk = !speaker.uk
-                flags.edit().putBoolean("accent_uk", speaker.uk).apply()
+                flags.edit().putBoolean("accent", speaker.uk).apply()
             }
             VoiceChip("真人发音") { }
-            if (topicIdx >= 0) {
-                VoiceChip("▶ 整章朗读") {
-                    if (speaker.chapterPlaying) speaker.stop()
-                    else speaker.chapter(vocab.topics[topicIdx].name)
-                }
-            }
             Spacer(Modifier.weight(1f))
             Text("共 ${list.size} 词", fontSize = 11.sp, color = Dim2)
         }

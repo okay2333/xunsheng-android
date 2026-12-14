@@ -5,6 +5,9 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 /**
  * 单词 / 例句 / 整章发音。
@@ -21,8 +24,8 @@ class Speaker(context: Context) {
     private val handler = Handler(Looper.getMainLooper())
     private var mp: MediaPlayer? = null
 
-    /** true = 英音，false = 美音 */
-    var uk: Boolean = false
+    /** true = 英音，false = 美音（默认美音）。用 Compose 状态，切换时界面标签才会跟着变 */
+    var uk: Boolean by mutableStateOf(false)
 
     /** 整章朗读是否在放（给界面显示按钮状态） */
     var chapterPlaying: Boolean = false
