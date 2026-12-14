@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 课文音频站点在少数网络下 https 握手会失败，允许它对这一域名走 http 兜底 -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">nce.mleo.site</domain>
+    </domain-config>
+</network-security-config>

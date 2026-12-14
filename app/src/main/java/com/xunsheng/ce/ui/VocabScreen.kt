@@ -255,7 +255,7 @@ fun VocabScreen() {
                         learned = flags.getBoolean("learned_" + w.head, false),
                         star = flags.getBoolean("star_" + w.head, false),
                         onSpeakWord = { speaker.word(w.head) },
-                        onSpeakSentence = { speaker.sentence(w.ex) },
+                        onSpeakSentence = { speaker.sentence(w.ex, w.si) },
                         onLearned = {
                             val now = !flags.getBoolean("learned_" + w.head, false)
                             flags.edit().putBoolean("learned_" + w.head, now).apply()
@@ -386,7 +386,7 @@ private fun WordPager(
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SmallButton("🔊 单词") { speaker.word(word.head) }
-                    SmallButton("🔊 例句") { speaker.sentence(word.ex) }
+                    SmallButton("🔊 例句") { speaker.sentence(word.ex, word.si) }
                     if (mode != StudyMode.BOTH && !revealEn.let { it && revealZh }) {
                         SmallButton("👁 揭开") {
                             revealEn = true
@@ -420,7 +420,7 @@ private fun WordPager(
                             lineHeight = 19.sp,
                             color = Dim,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().clickable { speaker.sentence(word.ex) }
+                            modifier = Modifier.fillMaxWidth().clickable { speaker.sentence(word.ex, word.si) }
                         )
                     }
                 }

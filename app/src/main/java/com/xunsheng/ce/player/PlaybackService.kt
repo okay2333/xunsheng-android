@@ -31,6 +31,8 @@ class PlaybackService : MediaSessionService() {
     private val handler = Handler(Looper.getMainLooper())
     private var retries = 0
     private var followPending = false
+    // 这一课是否已经换成 http 备用地址试过了
+    private var triedAlt = false
 
     // 卡住自愈：该播却没在播（seek 卡住 / 缓冲假死）时，连续几次就推一把
     private var stuckTicks = 0
@@ -100,6 +102,12 @@ class PlaybackService : MediaSessionService() {
                 }
             }
 
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // 换课了：重试与备用地址的状态都归零
+                retries = 0
+                triedAlt = false
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 // 本地缓存坏了（半截文件、换机后残留）就删掉它，改用在线地址，不让它卡死在 file:// 上
                 val uri = p.currentMediaItem?.localConfiguration?.uri
@@ -115,6 +123,20 @@ class PlaybackService : MediaSessionService() {
                     retries = 0
                     return
                 }
+                // https 握手 / 证书问题：换成同地址的 http 再试一次（少数网络下 https 就是过不去）
+                val alt = LoopBus.remoteUrlAlt
+                val cur = p.currentMediaItem?.localConfiguration?.uri?.toString() ?: ""
+                if (!triedAlt && alt != null && cur.startsWith("https://")) {
+                    triedAlt = true
+                    val pos = p.currentPosition.coerceAtLeast(0)
+                    runCatching {
+                        p.setMediaItem(MediaItem.fromUri(alt))
+                        p.prepare()
+                        p.seekTo(pos)
+                        p.play()
+                    }
+                    return
+                }
                 // 网络抖一下就死掉是最烦的，重试三次再说
                 if (retries < 3) {
                     retries++
@@ -128,7 +150,7 @@ class PlaybackService : MediaSessionService() {
                     }, 700L * retries)
                 } else {
                     retries = 0
-                    LoopBus.onError?.invoke("音频加载失败，请检查网络后重试")
+                    LoopBus.onError?.invoke("音频加载失败（${error.errorCodeName}），点这里重试")
                 }
             }
         })

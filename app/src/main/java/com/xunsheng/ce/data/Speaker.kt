@@ -36,6 +36,12 @@ class Speaker(context: Context) {
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
+    /** 依次尝试多个地址，前一个失败就换下一个 */
+    private fun playChain(urls: List<String>) {
+        if (urls.isEmpty()) return
+        play(urls.first(), onFail = { playChain(urls.drop(1)) })
+    }
+
     fun stop() {
         handler.removeCallbacksAndMessages(null)
         runCatching { mp?.release() }
@@ -82,10 +88,20 @@ class Speaker(context: Context) {
         play(youdao(text), onFail = { play(synth(text), onFail = {}) })
     }
 
-    /** 读例句：整句合成音 */
-    fun sentence(text: String) {
+    /**
+     * 读例句：优先播预先合成好的神经音色整句音频（真人质感，和单词同一套听感），
+     * 拿不到再退回百度整句合成，保证一定有声。
+     */
+    fun sentence(text: String, si: Int = 0) {
         if (text.isBlank()) return
-        play(synth(text), onFail = {})
+        val urls = buildList {
+            if (si > 0) {
+                add("https://cdn.jsdelivr.net/gh/okay2333/xunsheng-audio@master/s/$si.mp3")
+                add("https://okay2333.github.io/xunsheng-audio/s/$si.mp3")
+            }
+            add(synth(text))
+        }
+        playChain(urls)
     }
 
     /** 整章朗读：原项目的整章录音，单词 + 例句一路读下来 */

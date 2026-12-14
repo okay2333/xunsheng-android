@@ -130,6 +130,10 @@ object DataRepository {
         dst
     }.getOrNull()
 
+    /** 同一地址的 http 版本：个别网络下 https 证书 / 握手有问题时用它兜底 */
+    fun audioUrlHttp(base: String, file: String): String =
+        audioUrl(base, file).replaceFirst("https://", "http://")
+
     fun audioUrl(base: String, file: String): String =
         "$base/" + java.net.URLEncoder.encode(file, "UTF-8").replace("+", "%20") + ".mp3"
 

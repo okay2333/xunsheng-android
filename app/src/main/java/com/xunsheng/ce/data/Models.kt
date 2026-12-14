@@ -31,7 +31,9 @@ data class Word(
     val ipa: String = "",
     val pos: String = "",
     val zh: String = "",
-    val ex: String = ""
+    val ex: String = "",
+    /** 例句音频序号（1..3671，对应 xunsheng-audio/s/<si>.mp3） */
+    val si: Int = 0
 ) {
     val head: String get() = w.firstOrNull() ?: ""
     val display: String get() = w.joinToString(" / ")

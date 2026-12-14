@@ -167,6 +167,7 @@ fun ListenScreen(
         // 有本地缓存就播文件（seek 零延迟），没有先用在线地址，随后后台补缓存
         val remote = DataRepository.audioUrl(DataRepository.base(ctx), u.file)
         LoopBus.remoteUrl = remote
+        LoopBus.remoteUrlAlt = DataRepository.audioUrlHttp(DataRepository.base(ctx), u.file)
         val local = DataRepository.cachedAudio(ctx, book, u.file)
         c.setMediaItem(
             MediaItem.Builder()

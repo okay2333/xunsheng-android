@@ -42,6 +42,10 @@ object LoopBus {
     @Volatile
     var remoteUrl: String? = null
 
+    /** https 走不通时用的 http 备用地址 */
+    @Volatile
+    var remoteUrlAlt: String? = null
+
     /** 播放出错要提示界面（null 表示没有错误） */
     @Volatile
     var onError: ((String) -> Unit)? = null
