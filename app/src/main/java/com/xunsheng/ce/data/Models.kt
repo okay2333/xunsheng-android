@@ -2,7 +2,7 @@ package com.xunsheng.ce.data
 
 import kotlinx.serialization.Serializable
 
-/* ---------- 新概念第二册（可播放） ---------- */
+/* ---------- 新概念英语四册（都有音频和逐句字幕） ---------- */
 
 @Serializable
 data class Lesson(
@@ -12,20 +12,15 @@ data class Lesson(
 )
 
 @Serializable
-data class NceData(
-    val base: String = "",
+data class NceBook(
+    val name: String = "",
     val units: List<Lesson> = emptyList()
 )
 
-/* ---------- 四册课名（只有标题，一/三/四册用于手工记统计） ---------- */
-
 @Serializable
-data class BookUnit(val title: String = "")
-
-@Serializable
-data class BookInfo(
-    val name: String = "",
-    val units: List<BookUnit> = emptyList()
+data class NceLib(
+    val base: String = "",
+    val books: Map<String, NceBook> = emptyMap()
 )
 
 /* ---------- 雅思词汇 ---------- */

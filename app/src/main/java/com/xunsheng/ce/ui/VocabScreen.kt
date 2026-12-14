@@ -89,7 +89,6 @@ fun VocabScreen() {
     val speaker = remember {
         Speaker(ctx.applicationContext).apply {
             uk = flags.getBoolean("accent_uk", false)
-            online = flags.getBoolean("voice_online", true)
         }
     }
     DisposableEffect(Unit) { onDispose { speaker.release() } }
@@ -237,10 +236,7 @@ fun VocabScreen() {
                 speaker.uk = !speaker.uk
                 flags.edit().putBoolean("accent_uk", speaker.uk).apply()
             }
-            VoiceChip(if (speaker.online) "真人音" else "系统音") {
-                speaker.online = !speaker.online
-                flags.edit().putBoolean("voice_online", speaker.online).apply()
-            }
+            VoiceChip("真人发音") { }
             Spacer(Modifier.weight(1f))
             Text("共 ${list.size} 词", fontSize = 11.sp, color = Dim2)
         }
@@ -341,6 +337,13 @@ private fun WordPager(
                     .clip(RoundedCornerShape(18.dp))
                     .background(Bg2)
                     .border(1.dp, Line, RoundedCornerShape(18.dp))
+                    // 整张卡片点哪都能揭开，不用非得点准那块模糊
+                    .clickable {
+                        if (mode != StudyMode.BOTH) {
+                            revealEn = true
+                            revealZh = true
+                        }
+                    }
                     .padding(horizontal = 18.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -381,6 +384,12 @@ private fun WordPager(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SmallButton("🔊 单词") { speaker.word(word.head) }
                     SmallButton("🔊 例句") { speaker.sentence(word.ex) }
+                    if (mode != StudyMode.BOTH && !revealEn.let { it && revealZh }) {
+                        SmallButton("👁 揭开") {
+                            revealEn = true
+                            revealZh = true
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(16.dp))
@@ -477,8 +486,8 @@ private fun Masked(hidden: Boolean, onReveal: () -> Unit, content: @Composable (
             .clip(RoundedCornerShape(8.dp))
             .clickable { onReveal() }
             .then(
-                if (Build.VERSION.SDK_INT >= 31) Modifier.blur(7.dp)
-                else Modifier.alpha(0.12f)
+                if (Build.VERSION.SDK_INT >= 31) Modifier.blur(18.dp)
+                else Modifier.alpha(0.06f)
             )
     ) {
         content()

@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.QueryStats
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -25,6 +25,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -43,7 +44,7 @@ import com.xunsheng.ce.ui.Dim
 import com.xunsheng.ce.ui.Line
 import com.xunsheng.ce.ui.ListenScreen
 import com.xunsheng.ce.ui.NceTheme
-import com.xunsheng.ce.ui.StatsScreen
+import com.xunsheng.ce.ui.ProfileScreen
 import com.xunsheng.ce.ui.VocabScreen
 
 class MainActivity : ComponentActivity() {
@@ -75,6 +76,14 @@ private fun AppRoot() {
     val holder = remember { PlayerHolder(ctx.applicationContext) }
     val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    // 当前课本：听课页和「我的」共用一份，切了册两边都跟着变
+    var book by rememberSaveable { mutableIntStateOf(prefs.getInt("book", 2).coerceIn(1, 4)) }
+
+    fun switchBook(b: Int) {
+        if (b == book) return
+        book = b
+        prefs.edit().putInt("book", b).apply()
+    }
 
     DisposableEffect(Unit) {
         holder.connect()
@@ -93,7 +102,7 @@ private fun AppRoot() {
                     val items = listOf(
                         Triple("听课", Icons.Filled.Headphones, 0),
                         Triple("词汇", Icons.AutoMirrored.Filled.MenuBook, 1),
-                        Triple("统计", Icons.Filled.QueryStats, 2)
+                        Triple("我的", Icons.Filled.Person, 2)
                     )
                     items.forEach { (label, icon, index) ->
                         NavigationBarItem(
@@ -116,9 +125,9 @@ private fun AppRoot() {
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (tab) {
-                0 -> ListenScreen(holder, store, prefs)
+                0 -> ListenScreen(holder, store, prefs, book, ::switchBook)
                 1 -> VocabScreen()
-                else -> StatsScreen(store)
+                else -> ProfileScreen(store, book, ::switchBook)
             }
         }
     }

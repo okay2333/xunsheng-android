@@ -62,10 +62,10 @@ class PlaybackService : MediaSessionService() {
         if (accSec < 1.0) return
         accSec -= 1.0
         val store = StatsHolder.of(this)
-        store.addSecond(2, LoopBus.lesson)
+        store.addSecond(LoopBus.book, LoopBus.lesson)
         sessionSec++
         if (sessionSec >= 5 && !counted) {
-            store.addCount(2, LoopBus.lesson)
+            store.addCount(LoopBus.book, LoopBus.lesson)
             counted = true
         }
     }

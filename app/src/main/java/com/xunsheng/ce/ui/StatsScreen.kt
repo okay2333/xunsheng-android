@@ -47,18 +47,22 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.LaunchedEffect
 import com.xunsheng.ce.data.DataRepository
 import com.xunsheng.ce.data.StatsStore
 import kotlin.math.max
 import kotlin.math.min
 
 @Composable
-fun StatsScreen(store: StatsStore) {
+fun StatsScreen(
+    store: StatsStore,
+    book: Int,
+    onBookChange: (Int) -> Unit,
+    header: (@Composable () -> Unit)? = null
+) {
     val ctx = LocalContext.current
-    val books = remember { DataRepository.books(ctx) }
     val data = store.data
 
-    var book by remember { mutableIntStateOf(2) }        // 默认第二册
     var showAll by remember { mutableStateOf(false) }    // 展开全部课次，手动记一笔
     var editIndex by remember { mutableStateOf(-1) }
     var goalDialog by remember { mutableStateOf(false) }
@@ -66,8 +70,13 @@ fun StatsScreen(store: StatsStore) {
     var backupDialog by remember { mutableStateOf(false) }
 
     val clipboard = LocalClipboardManager.current
-    val units = remember(book) { DataRepository.unitsOf(ctx, book) }
-    val bookLabel = books[book.toString()]?.name ?: "第${book}册"
+    val units = remember(book) { DataRepository.units(ctx, book) }
+    val bookLabel = remember(book) { DataRepository.bookName(ctx, book) }
+
+    LaunchedEffect(book) {
+        showAll = false
+        editIndex = -1
+    }
 
     val todayKey = store.today()
     val todaySec = data.days[todayKey]?.sec ?: 0L
@@ -86,6 +95,10 @@ fun StatsScreen(store: StatsStore) {
     }
 
     LazyColumn(Modifier.fillMaxSize().background(Bg).padding(horizontal = 14.dp)) {
+
+        if (header != null) {
+            item { header() }
+        }
 
         /* 今日 */
         item {
@@ -137,36 +150,6 @@ fun StatsScreen(store: StatsStore) {
             }
         }
 
-        /* 四册 tab */
-        item {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                (1..4).forEach { b ->
-                    val on = b == book
-                    Surface(
-                        shape = RoundedCornerShape(9.dp),
-                        color = if (on) Accent else Bg2,
-                        modifier = Modifier
-                            .weight(1f)
-                            .border(1.dp, if (on) Accent else Line, RoundedCornerShape(9.dp))
-                            .clip(RoundedCornerShape(9.dp))
-                            .clickable { book = b; editIndex = -1; showAll = false }
-                    ) {
-                        Text(
-                            (books[b.toString()]?.name ?: "第${b}册").removePrefix("第"),
-                            fontSize = 12.sp,
-                            color = if (on) Color.White else Dim,
-                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier.padding(vertical = 8.dp).fillMaxWidth(),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                        )
-                    }
-                }
-            }
-        }
-
         /* 当前册汇总 + 操作 */
         item {
             Row(
@@ -180,8 +163,7 @@ fun StatsScreen(store: StatsStore) {
                         fontSize = 12.5.sp, color = Body, fontWeight = FontWeight.Medium
                     )
                     Text(
-                        if (book == 2) "第二册能播放，时长次数自动记；也能手动改"
-                        else "这一册只有课名，点「设置」手工记一笔",
+                        "四册都能听，时长和次数自动记；也能点「改」手工修正",
                         fontSize = 11.sp, color = Dim2, modifier = Modifier.padding(top = 2.dp)
                     )
                 }
@@ -228,7 +210,7 @@ fun StatsScreen(store: StatsStore) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "${idx + 1}. ${DataRepository.shortTitle(units.getOrNull(idx) ?: "第${idx + 1}课")}",
+                        "${idx + 1}. ${DataRepository.shortTitle(units.getOrNull(idx)?.title ?: "第${idx + 1}课")}",
                         fontSize = 13.5.sp,
                         color = if (empty) Dim else Ink,
                         maxLines = 1,

@@ -95,13 +95,23 @@ enum class SubMode(val label: String) { BOTH("中英"), EN("仅英"), ZH("仅中
 private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
 @Composable
-fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferences) {
+fun ListenScreen(
+    holder: PlayerHolder,
+    store: StatsStore,
+    prefs: SharedPreferences,
+    book: Int,
+    onBookChange: (Int) -> Unit
+) {
     val ctx = LocalContext.current
-    val nce = remember { DataRepository.nce(ctx) }
+    val units = remember(book) { DataRepository.units(ctx, book) }
+    val bookName = remember(book) { DataRepository.bookName(ctx, book) }
     val controller = holder.controller
 
-    var lessonIndex by remember {
-        mutableIntStateOf(prefs.getInt("lesson", 0).coerceIn(0, max(0, nce.units.size - 1)))
+    // 每册各自记自己上到第几课
+    var lessonIndex by remember(book) {
+        mutableIntStateOf(
+            prefs.getInt("lesson_$book", 0).coerceIn(0, max(0, units.size - 1))
+        )
     }
     var lines by remember { mutableStateOf<List<LrcLine>>(emptyList()) }
     var currentIndex by remember { mutableIntStateOf(-1) }
@@ -125,16 +135,17 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
     // 任何「跳到某一句」的动作都要同步给服务，单句循环才不会跑到别的句
     val lockTo: (Int) -> Unit = { i -> anchor = i; LoopBus.anchor = i }
     val listState = rememberLazyListState()
-    val lesson = nce.units.getOrNull(lessonIndex)
+    val lesson = units.getOrNull(lessonIndex)
 
     // 换课：重设音源与字幕（同一课切 tab 回来不重载，播放不中断）
-    LaunchedEffect(controller, lessonIndex) {
+    LaunchedEffect(controller, book, lessonIndex) {
         val c = controller ?: return@LaunchedEffect
-        val u = nce.units.getOrNull(lessonIndex) ?: return@LaunchedEffect
+        val u = units.getOrNull(lessonIndex) ?: return@LaunchedEffect
         lines = parseLrc(u.lrc)
         seekPreview = null
+        val sameAsLoaded = LoopBus.book == book && LoopBus.loadedLesson == lessonIndex
         LoopBus.lesson = lessonIndex
-        if (LoopBus.loadedLesson == lessonIndex && c.mediaItemCount > 0) {
+        if (sameAsLoaded && c.mediaItemCount > 0) {
             // 已经装着这一课：只把句子表同步过去，别动播放进度
             LoopBus.update(loop.code, lines.map { (it.time * 1000).toLong() }.toLongArray())
             posSec = c.currentPosition / 1000.0
@@ -148,13 +159,13 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
         // 带上标题 / 副标题 / 封面，锁屏和通知栏才有像网易云那样的媒体卡片
         val meta = MediaMetadata.Builder()
             .setTitle("第 ${pad2(lessonIndex + 1)} 课  ${DataRepository.shortTitle(u.title)}")
-            .setArtist("循声 · 新概念英语第二册")
-            .setAlbumTitle("第 ${lessonIndex + 1} 课 / 共 ${nce.units.size} 课")
+            .setArtist("循声 · 新概念英语$bookName")
+            .setAlbumTitle("$bookName 第 ${lessonIndex + 1} 课 / 共 ${units.size} 课")
             .setArtworkUri(Cover.uri(ctx))
             .build()
         // 有本地缓存就播文件（seek 零延迟），没有先用在线地址，随后后台补缓存
-        val remote = DataRepository.audioUrl(nce.base, u.file)
-        val local = DataRepository.cachedAudio(ctx, u.file)
+        val remote = DataRepository.audioUrl(DataRepository.base(ctx), u.file)
+        val local = DataRepository.cachedAudio(ctx, book, u.file)
         c.setMediaItem(
             MediaItem.Builder()
                 .setUri(local?.let { Uri.fromFile(it) } ?: Uri.parse(remote))
@@ -166,16 +177,19 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
         c.playWhenReady = false
         LoopBus.update(loop.code, lines.map { (it.time * 1000).toLong() }.toLongArray())
         LoopBus.anchor = 0
+        LoopBus.book = book
         LoopBus.loadedLesson = lessonIndex
-        prefs.edit().putInt("lesson", lessonIndex).apply()
+        prefs.edit().putInt("lesson_$book", lessonIndex).apply()
     }
 
     // 首次打开一课时把整课 mp3 拉进缓存，后面循环 / 拖动都不走网络
-    LaunchedEffect(lessonIndex) {
-        val u = nce.units.getOrNull(lessonIndex) ?: return@LaunchedEffect
-        if (DataRepository.cachedAudio(ctx, u.file) != null) return@LaunchedEffect
+    LaunchedEffect(book, lessonIndex) {
+        val u = units.getOrNull(lessonIndex) ?: return@LaunchedEffect
+        if (DataRepository.cachedAudio(ctx, book, u.file) != null) return@LaunchedEffect
         withContext(Dispatchers.IO) {
-            DataRepository.downloadAudio(ctx, DataRepository.audioUrl(nce.base, u.file), u.file)
+            DataRepository.downloadAudio(
+                ctx, book, DataRepository.audioUrl(DataRepository.base(ctx), u.file), u.file
+            )
         }
     }
 
@@ -228,49 +242,19 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
 
     Column(Modifier.fillMaxSize().background(Bg)) {
 
-        /* ---------- 课本切换：四册都在，暂时只有第二册有音频 ---------- */
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            (1..4).forEach { b ->
-                val on = b == 2
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (on) AccentSoft else Bg2,
-                    modifier = Modifier
-                        .border(
-                            1.dp,
-                            if (on) Accent.copy(alpha = 0.45f) else Line,
-                            RoundedCornerShape(8.dp)
-                        )
-                        .clickable {
-                            if (!on) Toast.makeText(
-                                ctx,
-                                "第${b}册音频还没接进来，当前只有第二册能听；其他册可在统计页手工记账",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                ) {
-                    Text(
-                        "第${b}册",
-                        fontSize = 11.5.sp,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (on) Accent else Dim2,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                    )
-                }
-            }
-        }
-
-        /* ---------- 课头：课号 + 标题下拉（直接选课）+ 前后课 ---------- */
+        /* ---------- 课头：册名 + 课号 + 标题下拉（直接选课）+ 前后课 ---------- */
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        bookName,
+                        fontSize = 11.sp,
+                        color = Dim2,
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
                     Text(pad2(lessonIndex + 1), color = Accent, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.width(8.dp))
                     Box {
@@ -301,7 +285,7 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
                             onDismissRequest = { lessonMenu = false },
                             modifier = Modifier.width(300.dp).heightIn(max = 420.dp)
                         ) {
-                            nce.units.forEachIndexed { i, u ->
+                            units.forEachIndexed { i, u ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -322,7 +306,7 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
                         }
                     }
                 }
-                val st = store.lessonStat(2, lessonIndex)
+                val st = store.lessonStat(book, lessonIndex)
                 Text(
                     "已听 ${st.sec / 60} 分钟 · ${st.count} 次",
                     fontSize = 11.sp, color = Dim,
@@ -331,13 +315,13 @@ fun ListenScreen(holder: PlayerHolder, store: StatsStore, prefs: SharedPreferenc
             }
             IconButton(
                 onClick = {
-                    lessonIndex = (lessonIndex - 1 + nce.units.size) % nce.units.size
+                    lessonIndex = (lessonIndex - 1 + units.size) % max(1, units.size)
                 },
-                enabled = nce.units.isNotEmpty()
+                enabled = units.isNotEmpty()
             ) { Icon(Icons.Filled.ChevronLeft, "上一课", tint = Dim) }
             IconButton(
-                onClick = { lessonIndex = (lessonIndex + 1) % max(1, nce.units.size) },
-                enabled = nce.units.isNotEmpty()
+                onClick = { lessonIndex = (lessonIndex + 1) % max(1, units.size) },
+                enabled = units.isNotEmpty()
             ) { Icon(Icons.Filled.ChevronRight, "下一课", tint = Dim) }
         }
 
