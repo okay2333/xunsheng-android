@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -251,6 +252,7 @@ fun VocabScreen() {
                     WordCard(
                         word = w,
                         mode = mode,
+                        prefetch = { speaker.prefetch(it) },
                         learned = flags.getBoolean("learned_" + w.head, false),
                         star = flags.getBoolean("star_" + w.head, false),
                         onSpeakWord = { speaker.word(w.head) },
@@ -328,6 +330,11 @@ private fun WordPager(
             pageSpacing = 12.dp
         ) { page ->
             val word = list[page]
+            // 卡片滑到哪，就把当前 + 下一张的例句音频在后台拉好，点「🔊 例句」不用等
+            LaunchedEffect(word.si) {
+                speaker.prefetch(word.si)
+                list.getOrNull(page + 1)?.let { speaker.prefetch(it.si) }
+            }
             var revealEn by remember(word.head, mode) { mutableStateOf(false) }
             var revealZh by remember(word.head, mode) { mutableStateOf(false) }
             val star = flags.getBoolean("star_" + word.head, false)
@@ -500,6 +507,7 @@ private fun Masked(hidden: Boolean, onReveal: () -> Unit, content: @Composable (
 private fun WordCard(
     word: Word,
     mode: StudyMode,
+    prefetch: (Int) -> Unit,
     learned: Boolean,
     star: Boolean,
     onSpeakWord: () -> Unit,
@@ -509,6 +517,8 @@ private fun WordCard(
 ) {
     var revealEn by remember(word.head, mode) { mutableStateOf(false) }
     var revealZh by remember(word.head, mode) { mutableStateOf(false) }
+    // 列表里滚到的词，顺手把例句预取好
+    LaunchedEffect(word.si) { prefetch(word.si) }
 
     Column(
         Modifier
