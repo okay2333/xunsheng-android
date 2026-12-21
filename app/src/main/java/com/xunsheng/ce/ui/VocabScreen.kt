@@ -55,10 +55,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xunsheng.ce.data.BaiduApi
+import com.xunsheng.ce.data.BaiduConfig
 import com.xunsheng.ce.data.DataRepository
+import com.xunsheng.ce.data.LookupCache
+import com.xunsheng.ce.data.LookupResult
 import com.xunsheng.ce.data.Speaker
 import com.xunsheng.ce.data.Word
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 中英互背三档 */
 enum class StudyMode(val label: String) {
@@ -237,11 +243,20 @@ fun VocabScreen() {
                 speaker.uk = !speaker.uk
                 flags.edit().putBoolean("accent", speaker.uk).apply()
             }
-            Spacer(Modifier.weight(1f))
+            val st = speaker.status
+            if (!st.isNullOrEmpty()) {
+                Text(st, fontSize = 10.5.sp, color = Warn, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
             Text("共 ${list.size} 词", fontSize = 11.sp, color = Dim2)
         }
 
-        if (cardMode) {
+        if (list.isEmpty()) {
+            // 词库里没有：如果填了百度翻译 key，可以直接在线查
+            LookupPanel(query = query.trim(), speaker = speaker, hasQuery = query.isNotBlank())
+        } else if (cardMode) {
             // 换章 / 改搜索词都要重建 pager：否则页码还停在上章的几百位，新章词少就直接越界崩
             androidx.compose.runtime.key(topicIdx, query) {
                 WordPager(list = list, mode = mode, speaker = speaker, flags = flags, onChanged = { version++ })
@@ -272,6 +287,116 @@ fun VocabScreen() {
                 item { Spacer(Modifier.height(16.dp)) }
             }
         }
+    }
+}
+
+
+/* ---------- 词库外的词：百度翻译在线查词 ---------- */
+
+private sealed interface LookState {
+    object Idle : LookState
+    object Loading : LookState
+    data class Ok(val r: LookupResult) : LookState
+    data class Err(val msg: String) : LookState
+}
+
+@Composable
+private fun LookupPanel(query: String, speaker: Speaker, hasQuery: Boolean) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var state by remember(query) { mutableStateOf<LookState>(LookState.Idle) }
+    val fyReady = BaiduConfig.fyReady(ctx)
+
+    Column(
+        Modifier.fillMaxWidth().padding(top = 26.dp, start = 6.dp, end = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (!hasQuery) {
+            Text("这章没有匹配的词", color = Dim, fontSize = 13.sp)
+            return@Column
+        }
+        Text("词库里没有「$query」", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Body)
+        Spacer(Modifier.height(10.dp))
+        when (val s = state) {
+            LookState.Idle -> {
+                if (fyReady) {
+                    Text(
+                        "可以用百度翻译在线查这个词，结果缓存在本机，下次不用再查",
+                        fontSize = 11.sp, color = Dim2, textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    SmallButton("🔍 百度翻译查这个词") {
+                        state = LookState.Loading
+                        scope.launch {
+                            val r = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    LookupCache.get(ctx, query)
+                                        ?: BaiduApi.translate(ctx, query).also { LookupCache.put(ctx, it) }
+                                }
+                            }
+                            state = r.fold({ LookState.Ok(it) }, { LookState.Err(it.message ?: "查询失败") })
+                        }
+                    }
+                } else {
+                    Text(
+                        "想查词库以外的词？先到「我的」页填写百度翻译 APP ID 和密钥",
+                        fontSize = 11.5.sp, color = Dim2, textAlign = TextAlign.Center
+                    )
+                }
+            }
+            LookState.Loading -> Text("查询中…", fontSize = 12.sp, color = Accent)
+            is LookState.Err -> {
+                Text("查询失败：${s.msg}", fontSize = 12.sp, color = Danger, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(8.dp))
+                SmallButton("重试") { state = LookState.Idle }
+            }
+            is LookState.Ok -> LookupCard(s.r, speaker)
+        }
+    }
+}
+
+@Composable
+private fun LookupCard(r: LookupResult, speaker: Speaker) {
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Bg2)
+            .border(1.dp, Line, RoundedCornerShape(14.dp))
+            .padding(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                r.word, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink,
+                modifier = Modifier.clickable { speaker.word(r.word) }
+            )
+            Spacer(Modifier.width(10.dp))
+            Text("🔊", fontSize = 15.sp, modifier = Modifier.clickable { speaker.word(r.word) })
+        }
+        if (r.uk.isNotEmpty() || r.us.isNotEmpty()) {
+            Row(Modifier.padding(top = 4.dp)) {
+                if (r.uk.isNotEmpty()) Text("英 /${r.uk}/", fontSize = 12.sp, color = Accent2)
+                if (r.us.isNotEmpty()) {
+                    Spacer(Modifier.width(10.dp))
+                    Text("美 /${r.us}/", fontSize = 12.sp, color = Accent2)
+                }
+            }
+        }
+        if (r.meanings.isNotEmpty()) {
+            r.meanings.forEach { (p, m) ->
+                Row(Modifier.padding(top = 8.dp)) {
+                    if (p.isNotEmpty()) Text("$p ", fontSize = 13.sp, color = Warn, fontWeight = FontWeight.SemiBold)
+                    Text(m, fontSize = 13.5.sp, color = Body, lineHeight = 20.sp)
+                }
+            }
+        } else if (r.translation.isNotEmpty()) {
+            Text(r.translation, fontSize = 14.sp, color = Body, modifier = Modifier.padding(top = 8.dp))
+        }
+        if (r.meanings.isNotEmpty() && r.translation.isNotEmpty()) {
+            Text("百度翻译：${r.translation}", fontSize = 11.5.sp, color = Dim2,
+                modifier = Modifier.padding(top = 8.dp))
+        }
+        Text("来自百度翻译 · 已缓存在本机", fontSize = 10.5.sp, color = Dim2,
+            modifier = Modifier.padding(top = 10.dp))
     }
 }
 
