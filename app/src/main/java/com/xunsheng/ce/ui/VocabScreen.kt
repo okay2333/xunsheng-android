@@ -102,7 +102,7 @@ fun VocabScreen() {
     var popupWord by remember { mutableStateOf<String?>(null) }
 
     val speaker = remember {
-        Speaker(ctx.applicationContext).apply {
+        com.xunsheng.ce.data.SpeakerHolder.of(ctx).apply {
             uk = flags.getBoolean("accent", false)
         }
     }

@@ -75,6 +75,7 @@ private fun AppRoot() {
     val store = remember { StatsHolder.of(ctx) }
     val holder = remember { PlayerHolder(ctx.applicationContext) }
     val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    val speaker = remember { com.xunsheng.ce.data.SpeakerHolder.of(ctx) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // 当前课本：听课页和「我的」共用一份，切了册两边都跟着变
     var book by rememberSaveable { mutableIntStateOf(prefs.getInt("book", 2).coerceIn(1, 4)) }
@@ -127,7 +128,7 @@ private fun AppRoot() {
             when (tab) {
                 0 -> ListenScreen(holder, store, prefs, book, ::switchBook)
                 1 -> VocabScreen()
-                else -> ProfileScreen(store, book, ::switchBook)
+                else -> ProfileScreen(store, book, ::switchBook, speaker)
             }
         }
     }

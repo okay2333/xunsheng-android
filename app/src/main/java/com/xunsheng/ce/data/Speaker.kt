@@ -91,6 +91,70 @@ class Speaker(context: Context) {
         tmp.renameTo(dst)
     }.getOrDefault(false)
 
+    /* ---------- 批量下载全部例句（一次下完，之后全程离线） ---------- */
+    /** 已下好多少条 */
+    var bulkDone: Int by mutableStateOf(0)
+        private set
+    /** 一共多少条 */
+    var bulkTotal: Int by mutableStateOf(0)
+        private set
+    /** 是否正在批量下载 */
+    var bulkRunning: Boolean by mutableStateOf(false)
+        private set
+    /** 批量下载的错误提示 */
+    var bulkNote: String? by mutableStateOf(null)
+        private set
+
+    private fun countCached(total: Int): Int {
+        var n = 0
+        for (i in 1..total) if (sentCached(i) != null) n++
+        return n
+    }
+
+    /** 统计当前已缓存条数（给界面显示进度） */
+    fun refreshBulkCount(total: Int) {
+        bulkTotal = total
+        bulkDone = countCached(total)
+    }
+
+    /** 把 1..total 条例句全部拉进本机；已存在的跳过，断了再点会续传 */
+    fun bulkDownload(total: Int) {
+        if (total <= 0 || bulkRunning) return
+        bulkTotal = total
+        bulkDone = countCached(total)
+        bulkRunning = true
+        bulkNote = null
+        val pool = Executors.newFixedThreadPool(4)
+        Thread {
+            val todo = (1..total).filter { sentCached(it) == null }
+            val latch = java.util.concurrent.CountDownLatch(todo.size)
+            for (si in todo) {
+                pool.execute {
+                    try {
+                        var ok = false
+                        for (u in sentUrls(si)) {
+                            if (fetchTo(u, sentFile(si))) { ok = true; break }
+                        }
+                        if (ok) handler.post { bulkDone++ }
+                    } catch (_: Throwable) {
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }
+            latch.await()
+            pool.shutdown()
+            handler.post {
+                bulkRunning = false
+                if (bulkDone < total) {
+                    bulkNote = "下好 ${bulkDone} 条，有 ${total - bulkDone} 条没拉下来，再点一次会续传"
+                } else {
+                    bulkNote = null
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
     /** 整章朗读是否在放（给界面显示按钮状态） */
     var chapterPlaying: Boolean = false
         private set
@@ -182,5 +246,15 @@ class Speaker(context: Context) {
     fun release() {
         stop()
         runCatching { sentPool.shutdownNow() }
+    }
+}
+
+/** 全局唯一的 Speaker（三个 tab 共用一份，缓存/下载进度只有一套） */
+object SpeakerHolder {
+    @Volatile
+    private var inst: Speaker? = null
+
+    fun of(ctx: Context): Speaker = inst ?: synchronized(this) {
+        inst ?: Speaker(ctx.applicationContext).also { inst = it }
     }
 }
