@@ -28,6 +28,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -76,6 +77,14 @@ private fun AppRoot() {
     val holder = remember { PlayerHolder(ctx.applicationContext) }
     val prefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     val speaker = remember { com.xunsheng.ce.data.SpeakerHolder.of(ctx) }
+    // 启动时把"已下载多少条例句"读一遍，我的页入口才能显示真实进度
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val total = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.xunsheng.ce.data.DataRepository.vocab(ctx).topics
+                .maxOfOrNull { t -> t.words.maxOfOrNull { it.si } ?: 0 } ?: 0
+        }
+        speaker.refreshBulkCount(total)
+    }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     // 当前课本：听课页和「我的」共用一份，切了册两边都跟着变
     var book by rememberSaveable { mutableIntStateOf(prefs.getInt("book", 2).coerceIn(1, 4)) }

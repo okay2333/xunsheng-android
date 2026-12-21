@@ -91,19 +91,30 @@ class Speaker(context: Context) {
         tmp.renameTo(dst)
     }.getOrDefault(false)
 
-    /* ---------- 批量下载全部例句（一次下完，之后全程离线） ---------- */
-    /** 已下好多少条 */
+    /* ---------- 批量下载全部例句（可暂停 / 继续 / 取消，断点续传） ---------- */
+    /** 已下好多少条（含之前就有的） */
     var bulkDone: Int by mutableStateOf(0)
         private set
     /** 一共多少条 */
     var bulkTotal: Int by mutableStateOf(0)
         private set
-    /** 是否正在批量下载 */
+    /** 这一轮下载失败的条数 */
+    var bulkFailed: Int by mutableStateOf(0)
+        private set
+    /** 正在下载 */
     var bulkRunning: Boolean by mutableStateOf(false)
         private set
-    /** 批量下载的错误提示 */
+    /** 已暂停（可继续） */
+    var bulkPaused: Boolean by mutableStateOf(false)
+        private set
+    /** 结束后的提示（失败 / 取消 / 下完） */
     var bulkNote: String? by mutableStateOf(null)
         private set
+
+    @Volatile
+    private var bulkCancel = false
+    @Volatile
+    private var bulkPause = false
 
     private fun countCached(total: Int): Int {
         var n = 0
@@ -114,45 +125,89 @@ class Speaker(context: Context) {
     /** 统计当前已缓存条数（给界面显示进度） */
     fun refreshBulkCount(total: Int) {
         bulkTotal = total
-        bulkDone = countCached(total)
+        if (!bulkRunning) bulkDone = countCached(total)
     }
 
-    /** 把 1..total 条例句全部拉进本机；已存在的跳过，断了再点会续传 */
+    /** 开始 / 继续下载；已缓存的自动跳过，所以"下次接着下"就是再点一次 */
     fun bulkDownload(total: Int) {
         if (total <= 0 || bulkRunning) return
         bulkTotal = total
         bulkDone = countCached(total)
+        bulkFailed = 0
+        bulkCancel = false
+        bulkPause = false
+        bulkPaused = false
         bulkRunning = true
         bulkNote = null
-        val pool = Executors.newFixedThreadPool(4)
+
         Thread {
-            val todo = (1..total).filter { sentCached(it) == null }
-            val latch = java.util.concurrent.CountDownLatch(todo.size)
-            for (si in todo) {
-                pool.execute {
-                    try {
+            val next = java.util.concurrent.atomic.AtomicInteger(1)
+            val failed = java.util.concurrent.atomic.AtomicInteger(0)
+            val got = java.util.concurrent.atomic.AtomicInteger(0)
+            val workers = (1..3).map {
+                Thread {
+                    while (true) {
+                        if (bulkCancel) break
+                        while (bulkPause && !bulkCancel) {
+                            try { Thread.sleep(250) } catch (_: InterruptedException) { break }
+                        }
+                        if (bulkCancel) break
+                        val si = next.getAndIncrement()
+                        if (si > total) break
+                        if (sentCached(si) != null) continue
                         var ok = false
                         for (u in sentUrls(si)) {
+                            if (bulkCancel) break
                             if (fetchTo(u, sentFile(si))) { ok = true; break }
                         }
-                        if (ok) handler.post { bulkDone++ }
-                    } catch (_: Throwable) {
-                    } finally {
-                        latch.countDown()
+                        if (ok) {
+                            got.incrementAndGet()
+                            handler.post { bulkDone = (bulkDone + 1).coerceAtMost(total) }
+                        } else {
+                            failed.incrementAndGet()
+                            handler.post { bulkFailed = failed.get() }
+                        }
                     }
-                }
+                }.apply { isDaemon = true }
             }
-            latch.await()
-            pool.shutdown()
+            workers.forEach { it.start() }
+            workers.forEach { runCatching { it.join() } }
+
             handler.post {
                 bulkRunning = false
-                if (bulkDone < total) {
-                    bulkNote = "下好 ${bulkDone} 条，有 ${total - bulkDone} 条没拉下来，再点一次会续传"
-                } else {
-                    bulkNote = null
+                bulkPaused = false
+                bulkPause = false
+                bulkDone = countCached(total)
+                bulkFailed = failed.get()
+                bulkNote = when {
+                    bulkCancel && bulkDone < total -> "已取消，已下好的 ${bulkDone} 条留在手机上，下次点「继续下载」从这里接着来"
+                    bulkDone >= total -> null
+                    else -> "有 ${total - bulkDone} 条没拉下来（网络或 GitHub 抽风），点「继续下载」会重试这些"
                 }
+                bulkCancel = false
             }
         }.apply { isDaemon = true }.start()
+    }
+
+    fun pauseBulk() {
+        if (!bulkRunning) return
+        bulkPause = true
+        bulkPaused = true
+        bulkNote = null
+    }
+
+    fun resumeBulk() {
+        if (!bulkRunning) return
+        bulkPause = false
+        bulkPaused = false
+    }
+
+    /** 取消这一轮（已下的保留；下次接着下） */
+    fun cancelBulk() {
+        if (!bulkRunning) return
+        bulkCancel = true
+        bulkPause = false
+        bulkPaused = false
     }
 
     /** 整章朗读是否在放（给界面显示按钮状态） */
