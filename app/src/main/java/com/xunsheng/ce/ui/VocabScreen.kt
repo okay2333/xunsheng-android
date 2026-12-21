@@ -61,11 +61,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.xunsheng.ce.data.BaiduApi
-import com.xunsheng.ce.data.BaiduConfig
+import com.xunsheng.ce.data.Ecdict
 import com.xunsheng.ce.data.DataRepository
 import com.xunsheng.ce.data.LookupCache
 import com.xunsheng.ce.data.LookupResult
+import com.xunsheng.ce.data.OnlineDict
 import com.xunsheng.ce.data.Speaker
 import com.xunsheng.ce.data.Word
 import kotlinx.coroutines.Dispatchers
@@ -279,11 +279,12 @@ fun VocabScreen() {
                     WordCard(
                         word = w,
                         mode = mode,
+                        prefetch = { speaker.prefetch(it) },
                         onWord = { popupWord = it },
                         learned = flags.getBoolean("learned_" + w.head, false),
                         star = flags.getBoolean("star_" + w.head, false),
                         onSpeakWord = { speaker.word(w.head) },
-                        onSpeakSentence = { speaker.sentence(w.ex) },
+                        onSpeakSentence = { speaker.sentence(w.ex, w.si) },
                         onLearned = {
                             val now = !flags.getBoolean("learned_" + w.head, false)
                             flags.edit().putBoolean("learned_" + w.head, now).apply()
@@ -322,7 +323,6 @@ private fun LookupPanel(query: String, speaker: Speaker, hasQuery: Boolean) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var state by remember(query) { mutableStateOf<LookState>(LookState.Idle) }
-    val fyReady = BaiduConfig.fyReady(ctx)
 
     Column(
         Modifier.fillMaxWidth().padding(top = 26.dp, start = 6.dp, end = 6.dp),
@@ -336,29 +336,24 @@ private fun LookupPanel(query: String, speaker: Speaker, hasQuery: Boolean) {
         Spacer(Modifier.height(10.dp))
         when (val s = state) {
             LookState.Idle -> {
-                if (fyReady) {
-                    Text(
-                        "可以用百度翻译在线查这个词，结果缓存在本机，下次不用再查",
-                        fontSize = 11.sp, color = Dim2, textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    SmallButton("🔍 百度翻译查这个词") {
-                        state = LookState.Loading
-                        scope.launch {
-                            val r = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    LookupCache.get(ctx, query)
-                                        ?: BaiduApi.translate(ctx, query).also { LookupCache.put(ctx, it) }
-                                }
+                Text(
+                    "用离线词典再查一次（2.4 万词，含音标和中文释义），查不到再走在线免费词典",
+                    fontSize = 11.sp, color = Dim2, textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(10.dp))
+                SmallButton("🔍 查这个词") {
+                    state = LookState.Loading
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) {
+                            runCatching {
+                                Ecdict.lookup(ctx, query)
+                                    ?: LookupCache.get(ctx, query)
+                                    ?: OnlineDict.lookup(query)?.also { LookupCache.put(ctx, it) }
+                                    ?: throw IllegalStateException("离线词典和在线词典都没查到")
                             }
-                            state = r.fold({ LookState.Ok(it) }, { LookState.Err(it.message ?: "查询失败") })
                         }
+                        state = r.fold({ LookState.Ok(it) }, { LookState.Err(it.message ?: "查询失败") })
                     }
-                } else {
-                    Text(
-                        "想查词库以外的词？先到「我的」页填写百度翻译 APP ID 和密钥",
-                        fontSize = 11.5.sp, color = Dim2, textAlign = TextAlign.Center
-                    )
                 }
             }
             LookState.Loading -> Text("查询中…", fontSize = 12.sp, color = Accent)
@@ -389,14 +384,8 @@ private fun LookupCard(r: LookupResult, speaker: Speaker) {
             Spacer(Modifier.width(10.dp))
             Text("🔊", fontSize = 15.sp, modifier = Modifier.clickable { speaker.word(r.word) })
         }
-        if (r.uk.isNotEmpty() || r.us.isNotEmpty()) {
-            Row(Modifier.padding(top = 4.dp)) {
-                if (r.uk.isNotEmpty()) Text("英 /${r.uk}/", fontSize = 12.sp, color = Accent2)
-                if (r.us.isNotEmpty()) {
-                    Spacer(Modifier.width(10.dp))
-                    Text("美 /${r.us}/", fontSize = 12.sp, color = Accent2)
-                }
-            }
+        if (r.ipa.isNotEmpty()) {
+            Text(r.ipa, fontSize = 12.5.sp, color = Accent2, modifier = Modifier.padding(top = 4.dp))
         }
         if (r.meanings.isNotEmpty()) {
             r.meanings.forEach { (p, m) ->
@@ -412,7 +401,7 @@ private fun LookupCard(r: LookupResult, speaker: Speaker) {
             Text("百度翻译：${r.translation}", fontSize = 11.5.sp, color = Dim2,
                 modifier = Modifier.padding(top = 8.dp))
         }
-        Text("来自百度翻译 · 已缓存在本机", fontSize = 10.5.sp, color = Dim2,
+        Text("来本机词典", fontSize = 10.5.sp, color = Dim2,
             modifier = Modifier.padding(top = 10.dp))
     }
 }
@@ -473,6 +462,11 @@ private fun WordPager(
             pageSpacing = 12.dp
         ) { page ->
             val word = list[page]
+            // 滑到哪就把当前 + 下一张的例句音频在后台拉好，点「🔊 例句」不用等
+            LaunchedEffect(word.si) {
+                speaker.prefetch(word.si)
+                list.getOrNull(page + 1)?.let { speaker.prefetch(it.si) }
+            }
             var revealEn by remember(word.head, mode) { mutableStateOf(false) }
             var revealZh by remember(word.head, mode) { mutableStateOf(false) }
             val star = flags.getBoolean("star_" + word.head, false)
@@ -530,7 +524,7 @@ private fun WordPager(
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SmallButton("🔊 单词") { speaker.word(word.head) }
-                    SmallButton("🔊 例句") { speaker.sentence(word.ex) }
+                    SmallButton("🔊 例句") { speaker.sentence(word.ex, word.si) }
                     if (mode != StudyMode.BOTH && !revealEn.let { it && revealZh }) {
                         SmallButton("👁 揭开") {
                             revealEn = true
@@ -645,6 +639,7 @@ private fun Masked(hidden: Boolean, onReveal: () -> Unit, content: @Composable (
 private fun WordCard(
     word: Word,
     mode: StudyMode,
+    prefetch: (Int) -> Unit,
     onWord: (String) -> Unit,
     learned: Boolean,
     star: Boolean,
@@ -655,6 +650,8 @@ private fun WordCard(
 ) {
     var revealEn by remember(word.head, mode) { mutableStateOf(false) }
     var revealZh by remember(word.head, mode) { mutableStateOf(false) }
+    // 列表里滚到的词，顺手把例句预取好
+    LaunchedEffect(word.si) { prefetch(word.si) }
 
     Column(
         Modifier
@@ -812,12 +809,14 @@ private fun WordPopup(raw: String, speaker: Speaker, onClose: () -> Unit) {
             }
             // ② 本机查过的
             LookupCache.get(ctx, word)?.let { return@withContext PopState.Ok(it, "本机缓存") }
-            // ③ 百度翻译
-            if (!BaiduConfig.fyReady(ctx)) {
-                return@withContext PopState.Err("词库外的词需要先在「我的」填百度翻译 APP ID / 密钥")
+            // ③ 离线词典 ECDICT（2.4 万词，含音标和中文释义）
+            Ecdict.lookup(ctx, word)?.let { return@withContext PopState.Ok(it, "离线词典") }
+            // ④ 在线免费词典（Free Dictionary API，英英释义）
+            OnlineDict.lookup(word)?.let {
+                LookupCache.put(ctx, it)
+                return@withContext PopState.Ok(it, "在线词典")
             }
-            runCatching { BaiduApi.translate(ctx, word).also { LookupCache.put(ctx, it) } }
-                .fold({ PopState.Ok(it, "百度翻译") }, { PopState.Err(it.message ?: "查询失败") })
+            PopState.Err("这个词离线词典里没有，网络词典也没查到")
         }
     }
 
@@ -866,15 +865,6 @@ private fun WordPopup(raw: String, speaker: Speaker, onClose: () -> Unit) {
                     val r = s.r
                     if (r.ipa.isNotBlank()) {
                         Text(r.ipa, fontSize = 13.sp, color = Accent2, modifier = Modifier.padding(top = 6.dp))
-                    }
-                    if (r.uk.isNotBlank() || r.us.isNotBlank()) {
-                        Row(Modifier.padding(top = 5.dp)) {
-                            if (r.uk.isNotBlank()) Text("英 /${r.uk}/", fontSize = 12.5.sp, color = Accent2)
-                            if (r.us.isNotBlank()) {
-                                Spacer(Modifier.width(10.dp))
-                                Text("美 /${r.us}/", fontSize = 12.5.sp, color = Accent2)
-                            }
-                        }
                     }
                     if (r.meanings.isEmpty() && r.translation.isBlank()) {
                         Text("没查到释义", fontSize = 12.5.sp, color = Dim,
