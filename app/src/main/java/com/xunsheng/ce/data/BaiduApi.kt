@@ -55,6 +55,8 @@ object BaiduConfig {
 /** 查词结果 */
 data class LookupResult(
     val word: String,
+    /** 音标：词库来的直接放这里；百度来的为空，用 uk / us */
+    val ipa: String = "",
     val uk: String = "",
     val us: String = "",
     /** 词性 + 释义，例如 "n." to "苹果；苹果树" */
@@ -236,7 +238,7 @@ object BaiduApi {
             }
             if (meanings.isNotEmpty()) break
         }
-        return LookupResult(q, uk, us, meanings, trans)
+        return LookupResult(word = q, uk = uk, us = us, meanings = meanings, translation = trans)
     }
 }
 
@@ -259,6 +261,7 @@ object LookupCache {
         }
         LookupResult(
             word = jo.optString("w", word),
+            ipa = jo.optString("ipa"),
             uk = jo.optString("uk"),
             us = jo.optString("us"),
             meanings = ms,
@@ -269,7 +272,7 @@ object LookupCache {
     fun put(ctx: Context, r: LookupResult) {
         runCatching {
             val jo = JSONObject()
-                .put("w", r.word).put("uk", r.uk).put("us", r.us).put("tr", r.translation)
+                .put("w", r.word).put("ipa", r.ipa).put("uk", r.uk).put("us", r.us).put("tr", r.translation)
             val arr = JSONArray()
             r.meanings.forEach { (p, m) -> arr.put(JSONObject().put("p", p).put("m", m)) }
             jo.put("m", arr)

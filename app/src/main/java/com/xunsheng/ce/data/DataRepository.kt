@@ -48,6 +48,17 @@ object DataRepository {
         ).also { vocabCache = it }
     }
 
+    /** 词库里的词：点句中单词先用它匹配，命中就不用联网 */
+    fun findWord(ctx: Context, raw: String): Word? {
+        val q = raw.lowercase()
+            .replace(Regex("[^a-z'\\u2019-]"), "")
+            .removeSuffix("'s").removeSuffix("\u2019s")
+        if (q.isEmpty()) return null
+        return vocab(ctx).topics.asSequence()
+            .flatMap { it.words.asSequence() }
+            .firstOrNull { w -> w.w.any { it.lowercase() == q } }
+    }
+
     // ---------- 音频本地缓存 ----------
     // 每课 mp3 只有几百 KB～几 MB，首次点开就存到缓存里；
     // 之后单句循环 / 拖动全是本地 seek，不再靠网络，循环不会因为一次 Range 失败就停住。

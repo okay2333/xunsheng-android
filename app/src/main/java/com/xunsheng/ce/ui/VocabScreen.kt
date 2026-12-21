@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,11 +49,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xunsheng.ce.data.BaiduApi
@@ -92,6 +98,8 @@ fun VocabScreen() {
     var cardMode by remember { mutableStateOf(flags.getBoolean("card", false)) }
     var version by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
+    // 点句中任意单词 → 悬浮查词
+    var popupWord by remember { mutableStateOf<String?>(null) }
 
     val speaker = remember {
         Speaker(ctx.applicationContext).apply {
@@ -118,7 +126,8 @@ fun VocabScreen() {
         "全部章节（$totalWords 词）"
     }
 
-    Column(Modifier.fillMaxSize().background(Bg).padding(horizontal = 14.dp)) {
+    Box(Modifier.fillMaxSize().background(Bg)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
 
         OutlinedTextField(
             value = query,
@@ -259,7 +268,10 @@ fun VocabScreen() {
         } else if (cardMode) {
             // 换章 / 改搜索词都要重建 pager：否则页码还停在上章的几百位，新章词少就直接越界崩
             androidx.compose.runtime.key(topicIdx, query) {
-                WordPager(list = list, mode = mode, speaker = speaker, flags = flags, onChanged = { version++ })
+                WordPager(
+                    list = list, mode = mode, speaker = speaker, flags = flags,
+                    onChanged = { version++ }, onWord = { popupWord = it }
+                )
             }
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(top = 6.dp)) {
@@ -267,11 +279,11 @@ fun VocabScreen() {
                     WordCard(
                         word = w,
                         mode = mode,
-                        prefetch = { speaker.prefetch(it) },
+                        onWord = { popupWord = it },
                         learned = flags.getBoolean("learned_" + w.head, false),
                         star = flags.getBoolean("star_" + w.head, false),
                         onSpeakWord = { speaker.word(w.head) },
-                        onSpeakSentence = { speaker.sentence(w.ex, w.si) },
+                        onSpeakSentence = { speaker.sentence(w.ex) },
                         onLearned = {
                             val now = !flags.getBoolean("learned_" + w.head, false)
                             flags.edit().putBoolean("learned_" + w.head, now).apply()
@@ -286,6 +298,11 @@ fun VocabScreen() {
                 }
                 item { Spacer(Modifier.height(16.dp)) }
             }
+        }
+    }
+
+        popupWord?.let { w ->
+            WordPopup(raw = w, speaker = speaker, onClose = { popupWord = null })
         }
     }
 }
@@ -420,7 +437,8 @@ private fun WordPager(
     mode: StudyMode,
     speaker: Speaker,
     flags: SharedPreferences,
-    onChanged: () -> Unit
+    onChanged: () -> Unit,
+    onWord: (String) -> Unit
 ) {
     val state = rememberPagerState(pageCount = { list.size })
     val scope = rememberCoroutineScope()
@@ -455,11 +473,6 @@ private fun WordPager(
             pageSpacing = 12.dp
         ) { page ->
             val word = list[page]
-            // 卡片滑到哪，就把当前 + 下一张的例句音频在后台拉好，点「🔊 例句」不用等
-            LaunchedEffect(word.si) {
-                speaker.prefetch(word.si)
-                list.getOrNull(page + 1)?.let { speaker.prefetch(it.si) }
-            }
             var revealEn by remember(word.head, mode) { mutableStateOf(false) }
             var revealZh by remember(word.head, mode) { mutableStateOf(false) }
             val star = flags.getBoolean("star_" + word.head, false)
@@ -517,7 +530,7 @@ private fun WordPager(
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SmallButton("🔊 单词") { speaker.word(word.head) }
-                    SmallButton("🔊 例句") { speaker.sentence(word.ex, word.si) }
+                    SmallButton("🔊 例句") { speaker.sentence(word.ex) }
                     if (mode != StudyMode.BOTH && !revealEn.let { it && revealZh }) {
                         SmallButton("👁 揭开") {
                             revealEn = true
@@ -545,13 +558,13 @@ private fun WordPager(
                 if (word.ex.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
                     Masked(mode == StudyMode.ZH_ONLY && !revealEn, { revealEn = true }) {
-                        Text(
-                            word.ex,
+                        ExampleText(
+                            text = word.ex,
+                            accent = Accent,
+                            base = Dim,
                             fontSize = 12.5.sp,
                             lineHeight = 19.sp,
-                            color = Dim,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().clickable { speaker.sentence(word.ex, word.si) }
+                            onWord = onWord
                         )
                     }
                 }
@@ -632,7 +645,7 @@ private fun Masked(hidden: Boolean, onReveal: () -> Unit, content: @Composable (
 private fun WordCard(
     word: Word,
     mode: StudyMode,
-    prefetch: (Int) -> Unit,
+    onWord: (String) -> Unit,
     learned: Boolean,
     star: Boolean,
     onSpeakWord: () -> Unit,
@@ -642,8 +655,6 @@ private fun WordCard(
 ) {
     var revealEn by remember(word.head, mode) { mutableStateOf(false) }
     var revealZh by remember(word.head, mode) { mutableStateOf(false) }
-    // 列表里滚到的词，顺手把例句预取好
-    LaunchedEffect(word.si) { prefetch(word.si) }
 
     Column(
         Modifier
@@ -694,13 +705,16 @@ private fun WordCard(
             Masked(mode == StudyMode.ZH_ONLY && !revealEn, { revealEn = true }) {
                 Row(Modifier.padding(top = 7.dp)) {
                     Box(Modifier.width(2.dp).height(28.dp).background(Line))
-                    Text(
-                        word.ex,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
-                        color = Dim,
-                        modifier = Modifier.padding(start = 8.dp).clickable(onClick = onSpeakSentence)
-                    )
+                    Box(Modifier.padding(start = 8.dp)) {
+                        ExampleText(
+                            text = word.ex,
+                            accent = Accent,
+                            base = Dim,
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            onWord = onWord
+                        )
+                    }
                 }
             }
         }
@@ -734,5 +748,153 @@ private fun SmallButton(text: String, onClick: () -> Unit) {
             color = Accent,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
         )
+    }
+}
+
+/* ---------- 例句：每个单词都能点，点了悬浮查词 ---------- */
+
+@Composable
+private fun ExampleText(
+    text: String,
+    accent: Color,
+    base: Color,
+    fontSize: TextUnit,
+    lineHeight: TextUnit,
+    onWord: (String) -> Unit
+) {
+    var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    // 提前算好每个单词在文本里的字符区间，点哪算哪，不依赖链接注解
+    val ranges = remember(text) {
+        Regex("[A-Za-z][A-Za-z'\u2019-]*").findAll(text)
+            .map { it.range.first to it.range.last }
+            .toList()
+    }
+    Text(
+        text = text,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        color = base,
+        modifier = Modifier.fillMaxWidth().pointerInput(text) {
+            detectTapGestures { pos ->
+                val l = layout ?: return@detectTapGestures
+                val off = l.getOffsetForPosition(pos)
+                val hit = ranges.firstOrNull { off >= it.first && off <= it.second + 1 }
+                    ?: return@detectTapGestures
+                onWord(text.substring(hit.first, hit.second + 1))
+            }
+        },
+        onTextLayout = { layout = it }
+    )
+}
+
+private sealed interface PopState {
+    object Loading : PopState
+    data class Ok(val r: LookupResult, val from: String) : PopState
+    data class Err(val msg: String) : PopState
+}
+
+/** 点单词后的悬浮释义卡：先用本地词库，词库没有再用百度翻译（结果存本机） */
+@Composable
+private fun WordPopup(raw: String, speaker: Speaker, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    var state by remember(raw) { mutableStateOf<PopState>(PopState.Loading) }
+
+    val word = remember(raw) {
+        raw.trim().trim { c -> !c.isLetter() && c != '\'' && c != '\u2019' && c != '-' }
+    }
+
+    LaunchedEffect(raw) {
+        state = withContext(Dispatchers.IO) {
+            // ① 自带词库
+            DataRepository.findWord(ctx, word)?.let { w ->
+                val m = if (w.zh.isNotBlank()) listOf(w.pos to w.zh) else emptyList()
+                return@withContext PopState.Ok(LookupResult(w.head, ipa = w.ipa, meanings = m), "词库")
+            }
+            // ② 本机查过的
+            LookupCache.get(ctx, word)?.let { return@withContext PopState.Ok(it, "本机缓存") }
+            // ③ 百度翻译
+            if (!BaiduConfig.fyReady(ctx)) {
+                return@withContext PopState.Err("词库外的词需要先在「我的」填百度翻译 APP ID / 密钥")
+            }
+            runCatching { BaiduApi.translate(ctx, word).also { LookupCache.put(ctx, it) } }
+                .fold({ PopState.Ok(it, "百度翻译") }, { PopState.Err(it.message ?: "查询失败") })
+        }
+    }
+
+    Box(
+        Modifier.fillMaxSize()
+            .background(Color(0x40000000))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClose() },
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .padding(10.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Bg2)
+                .border(1.dp, Line, RoundedCornerShape(20.dp))
+                // 卡片内部点一下不关闭
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(word, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Spacer(Modifier.width(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = AccentSoft,
+                    modifier = Modifier.clickable { speaker.word(word) }
+                ) {
+                    Text("🔊", fontSize = 14.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Text("关闭", fontSize = 12.sp, color = Dim2, modifier = Modifier.clickable { onClose() })
+            }
+
+            when (val s = state) {
+                PopState.Loading -> Text("查询中…", fontSize = 12.5.sp, color = Accent,
+                    modifier = Modifier.padding(top = 12.dp))
+                is PopState.Err -> Text(s.msg, fontSize = 12.5.sp, color = Danger, lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 12.dp))
+                is PopState.Ok -> {
+                    val r = s.r
+                    if (r.ipa.isNotBlank()) {
+                        Text(r.ipa, fontSize = 13.sp, color = Accent2, modifier = Modifier.padding(top = 6.dp))
+                    }
+                    if (r.uk.isNotBlank() || r.us.isNotBlank()) {
+                        Row(Modifier.padding(top = 5.dp)) {
+                            if (r.uk.isNotBlank()) Text("英 /${r.uk}/", fontSize = 12.5.sp, color = Accent2)
+                            if (r.us.isNotBlank()) {
+                                Spacer(Modifier.width(10.dp))
+                                Text("美 /${r.us}/", fontSize = 12.5.sp, color = Accent2)
+                            }
+                        }
+                    }
+                    if (r.meanings.isEmpty() && r.translation.isBlank()) {
+                        Text("没查到释义", fontSize = 12.5.sp, color = Dim,
+                            modifier = Modifier.padding(top = 10.dp))
+                    }
+                    r.meanings.forEach { (p, m) ->
+                        Row(Modifier.padding(top = 8.dp)) {
+                            if (p.isNotBlank()) Text("$p ", fontSize = 13.sp, color = Warn,
+                                fontWeight = FontWeight.SemiBold)
+                            Text(m, fontSize = 13.5.sp, color = Body, lineHeight = 20.sp)
+                        }
+                    }
+                    if (r.translation.isNotBlank() && r.meanings.isEmpty()) {
+                        Text(r.translation, fontSize = 14.sp, color = Body,
+                            modifier = Modifier.padding(top = 8.dp))
+                    }
+                    Text("来源：${s.from}", fontSize = 10.5.sp, color = Dim2,
+                        modifier = Modifier.padding(top = 10.dp))
+                }
+            }
+        }
     }
 }
