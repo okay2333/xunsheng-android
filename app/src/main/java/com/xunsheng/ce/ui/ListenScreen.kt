@@ -132,6 +132,7 @@ fun ListenScreen(
             .getOrDefault(SubMode.BOTH))
     }
     var lessonMenu by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(false) }
 
     // 任何「跳到某一句」的动作都要同步给服务，单句循环才不会跑到别的句
     val lockTo: (Int) -> Unit = { i -> anchor = i; LoopBus.anchor = i }
@@ -247,6 +248,11 @@ fun ListenScreen(
         if (currentIndex >= 0) runCatching { listState.animateScrollToItem(max(0, currentIndex - 1)) }
     }
 
+    if (showGuide) {
+        GuideScreen(initialLesson = lessonIndex + 1, prefs = prefs, onBack = { showGuide = false })
+        return
+    }
+
     Column(Modifier.fillMaxSize().background(Bg)) {
 
         /* ---------- 课头：册名 + 课号 + 标题下拉（直接选课）+ 前后课 ---------- */
@@ -313,12 +319,30 @@ fun ListenScreen(
                         }
                     }
                 }
-                val st = store.lessonStat(book, lessonIndex)
-                Text(
-                    "已听 ${st.sec / 60} 分钟 · ${st.count} 次",
-                    fontSize = 11.sp, color = Dim,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val st = store.lessonStat(book, lessonIndex)
+                    Text(
+                        "已听 ${st.sec / 60} 分钟 · ${st.count} 次",
+                        fontSize = 11.sp, color = Dim,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    // 「自学导读」入口：打开当前课的自学导读全文（课文详注/语法/词汇/答案）
+                    Row(
+                        Modifier.padding(top = 2.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(AccentSoft)
+                            .clickable { showGuide = true }
+                            .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("导读", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Accent)
+                        Icon(
+                            Icons.Filled.ChevronRight, contentDescription = "自学导读",
+                            tint = Accent, modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
             }
             IconButton(
                 onClick = {

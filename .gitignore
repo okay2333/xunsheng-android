@@ -9,3 +9,5 @@
 .cxx
 local.properties
 app/build
+# 自学导读 JSON 为本地整理的数据文件，不随公开仓库分发
+app/src/main/assets/guide2.json
