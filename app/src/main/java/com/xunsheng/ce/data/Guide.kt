@@ -36,6 +36,9 @@ object GuideRepository {
 
     fun lesson(ctx: Context, id: Int): Lesson? = lessons(ctx).firstOrNull { it.id == id }
 
+    /** 已加载过就直接同步取（用于界面重建时首帧就恢复滚动位置） */
+    fun peek(ctx: Context, id: Int): Lesson? = cache?.firstOrNull { it.id == id }
+
     private fun arr(a: org.json.JSONArray): List<String> = List(a.length()) { a.getString(it) }
 
     private fun load(ctx: Context): List<Lesson> {

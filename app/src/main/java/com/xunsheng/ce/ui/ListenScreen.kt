@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,6 +50,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +96,14 @@ enum class SubMode(val label: String) { BOTH("中英"), EN("仅英"), ZH("仅中
 
 private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 
+/** 字幕列表的滚动现场：同一册同一课切到别的 tab 再回来，不回到顶部 */
+object ListenUiState {
+    var book: Int = -1
+    var lesson: Int = -1
+    var firstIndex: Int = 0
+    var firstOffset: Int = 0
+}
+
 @Composable
 fun ListenScreen(
     holder: PlayerHolder,
@@ -132,12 +142,36 @@ fun ListenScreen(
             .getOrDefault(SubMode.BOTH))
     }
     var lessonMenu by remember { mutableStateOf(false) }
-    var showGuide by remember { mutableStateOf(false) }
+    var showGuide by remember { mutableStateOf(GuideUiState.open) }
 
     // 任何「跳到某一句」的动作都要同步给服务，单句循环才不会跑到别的句
     val lockTo: (Int) -> Unit = { i -> anchor = i; LoopBus.anchor = i }
-    val listState = rememberLazyListState()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex =
+            if (ListenUiState.book == book && ListenUiState.lesson == lessonIndex) ListenUiState.firstIndex else 0,
+        initialFirstVisibleItemScrollOffset =
+            if (ListenUiState.book == book && ListenUiState.lesson == lessonIndex) ListenUiState.firstOffset else 0
+    )
     val lesson = units.getOrNull(lessonIndex)
+
+    // 换了课/换了册：登记新现场并把列表归零（切 tab 回来时条件不成立 → 保留恢复的位置）
+    LaunchedEffect(book, lessonIndex) {
+        if (ListenUiState.book != book || ListenUiState.lesson != lessonIndex) {
+            ListenUiState.book = book
+            ListenUiState.lesson = lessonIndex
+            ListenUiState.firstIndex = 0
+            ListenUiState.firstOffset = 0
+            listState.scrollToItem(0)
+        }
+    }
+    // 滚动时实时记下位置
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (i, o) ->
+                ListenUiState.firstIndex = i
+                ListenUiState.firstOffset = o
+            }
+    }
 
     // 换课：重设音源与字幕（同一课切 tab 回来不重载，播放不中断）
     LaunchedEffect(controller, book, lessonIndex) {
@@ -249,7 +283,7 @@ fun ListenScreen(
     }
 
     if (showGuide) {
-        GuideScreen(initialLesson = lessonIndex + 1, prefs = prefs, onBack = { showGuide = false })
+        GuideScreen(initialLesson = lessonIndex + 1, prefs = prefs, onBack = { GuideUiState.open = false; showGuide = false })
         return
     }
 
@@ -332,7 +366,7 @@ fun ListenScreen(
                         Modifier.padding(top = 2.dp)
                             .clip(RoundedCornerShape(50))
                             .background(AccentSoft)
-                            .clickable { showGuide = true }
+                            .clickable { GuideUiState.enter(lessonIndex + 1); showGuide = true }
                             .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,7 +38,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,26 +52,97 @@ import androidx.compose.ui.unit.sp
 import com.xunsheng.ce.data.GuideRepository
 import com.xunsheng.ce.data.GuideRepository.Block
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** 导读页的「离开再回来」现场：是否开着、停在哪课/哪个板块、滚到第几项 */
+object GuideUiState {
+    var open: Boolean = false
+    var lessonId: Int = 1
+    var secIdx: Int = 0
+    var firstIndex: Int = 0
+    var firstOffset: Int = 0
+
+    /** 从「听课」页点「导读」进入：开在当前课，从头看 */
+    fun enter(lesson: Int) {
+        open = true
+        lessonId = lesson.coerceIn(1, GuideRepository.TOTAL)
+        secIdx = 0
+        firstIndex = 0
+        firstOffset = 0
+    }
+}
 
 /**
  * 「自学导读」阅读页：从「听课」页课头右侧的「导读」进入，默认打开当前课。
  * 顶部：返回 + 标题 + 字号 A-/A+
  * 正文：课头卡（可翻上一课/下一课）→ 板块胶囊标签（只显示该课实际存在的板块）→ 块列表（h/p/ex/tbl）
+ * 阅读现场（课 / 板块 / 滚动位置）记在 GuideUiState：切到别的 tab 或别处再回来，原样接着看。
  */
 @Composable
 fun GuideScreen(initialLesson: Int, prefs: SharedPreferences, onBack: () -> Unit) {
     val ctx = LocalContext.current
-    var lessonId by remember { mutableIntStateOf(initialLesson.coerceIn(1, GuideRepository.TOTAL)) }
-    var lesson by remember { mutableStateOf<GuideRepository.Lesson?>(null) }
-    var loaded by remember { mutableStateOf(false) }
-    var secIdx by remember(lessonId) { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var lessonId by remember {
+        mutableIntStateOf(
+            if (GuideUiState.open) GuideUiState.lessonId
+            else initialLesson.coerceIn(1, GuideRepository.TOTAL)
+        )
+    }
+    // 首次打开时内存里还没有缓存 → 异步读；之后重建（切 tab 回来）直接同步取，首帧就能恢复滚动位置
+    var lesson by remember { mutableStateOf<GuideRepository.Lesson?>(GuideRepository.peek(ctx, lessonId)) }
+    var loaded by remember { mutableStateOf(lesson != null) }
+    var secIdx by remember(lessonId) {
+        mutableIntStateOf(if (lessonId == GuideUiState.lessonId) GuideUiState.secIdx else 0)
+    }
     var fs by remember { mutableIntStateOf(prefs.getInt("guide_fs", 1).coerceIn(0, 2)) }
     val s = when (fs) { 0 -> 0.92f; 2 -> 1.10f; else -> 1f }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = if (GuideUiState.open) GuideUiState.firstIndex else 0,
+        initialFirstVisibleItemScrollOffset = if (GuideUiState.open) GuideUiState.firstOffset else 0
+    )
+
+    // 滚动位置实时写回：离开页面（切 tab / 切课）后回来还能停在原处
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { (i, o) ->
+                GuideUiState.firstIndex = i
+                GuideUiState.firstOffset = o
+            }
+    }
+    LaunchedEffect(lessonId, secIdx) {
+        GuideUiState.lessonId = lessonId
+        GuideUiState.secIdx = secIdx
+    }
+
+    fun gotoLesson(id: Int) {
+        if (id !in 1..GuideRepository.TOTAL || id == lessonId) return
+        GuideUiState.lessonId = id
+        GuideUiState.secIdx = 0
+        GuideUiState.firstIndex = 0
+        GuideUiState.firstOffset = 0
+        lessonId = id
+        scope.launch { listState.scrollToItem(0) }
+    }
+    fun gotoSection(i: Int) {
+        if (i == secIdx) return
+        GuideUiState.secIdx = i
+        GuideUiState.firstIndex = 0
+        GuideUiState.firstOffset = 0
+        secIdx = i
+        scope.launch { listState.scrollToItem(0) }
+    }
 
     LaunchedEffect(lessonId) {
-        lesson = withContext(Dispatchers.IO) { GuideRepository.lesson(ctx, lessonId) }
-        loaded = true
+        val cached = GuideRepository.peek(ctx, lessonId)
+        if (cached != null) {
+            lesson = cached
+            loaded = true
+        } else {
+            lesson = withContext(Dispatchers.IO) { GuideRepository.lesson(ctx, lessonId) }
+            loaded = true
+        }
     }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
@@ -97,10 +171,21 @@ fun GuideScreen(initialLesson: Int, prefs: SharedPreferences, onBack: () -> Unit
         }
 
         val l = lesson
-        val sec = l?.sections?.getOrNull(secIdx.coerceIn(0, ((l?.sections?.size ?: 1) - 1).coerceAtLeast(0)))
+        if (l == null) {
+            // 还没读到数据时不要先摆一个空列表（会把恢复的滚动位置冲掉）
+            Box(Modifier.fillMaxSize().padding(top = 60.dp), contentAlignment = Alignment.TopCenter) {
+                Text(
+                    if (!loaded) "正在加载…" else "这本安装包里没有内置「自学导读」数据。",
+                    fontSize = 13.sp, color = Dim, textAlign = TextAlign.Center
+                )
+            }
+            return@Column
+        }
+        val sec = l.sections.getOrNull(secIdx.coerceIn(0, (l.sections.size - 1).coerceAtLeast(0)))
 
         LazyColumn(
-            Modifier.fillMaxSize(),
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 32.dp)
         ) {
             /* ---------- 课头卡 ---------- */
@@ -121,79 +206,67 @@ fun GuideScreen(initialLesson: Int, prefs: SharedPreferences, onBack: () -> Unit
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        NavArrow(Icons.Filled.ChevronLeft, "上一课", lessonId > 1) {
-                            if (lessonId > 1) lessonId -= 1
-                        }
+                        NavArrow(Icons.Filled.ChevronLeft, "上一课", lessonId > 1) { gotoLesson(lessonId - 1) }
                         Text(
                             "$lessonId / ${GuideRepository.TOTAL}",
                             fontSize = 11.sp, color = Dim2, modifier = Modifier.padding(horizontal = 4.dp)
                         )
                         NavArrow(Icons.Filled.ChevronRight, "下一课", lessonId < GuideRepository.TOTAL) {
-                            if (lessonId < GuideRepository.TOTAL) lessonId += 1
+                            gotoLesson(lessonId + 1)
                         }
                     }
                     Text(
-                        l?.en ?: "…",
+                        l.en,
                         fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Ink,
                         modifier = Modifier.padding(top = 8.dp)
                     )
-                    if (!l?.zh.isNullOrEmpty()) {
-                        Text(l!!.zh, fontSize = 13.sp, color = Dim, modifier = Modifier.padding(top = 2.dp))
+                    if (l.zh.isNotEmpty()) {
+                        Text(l.zh, fontSize = 13.sp, color = Dim, modifier = Modifier.padding(top = 2.dp))
                     }
                 }
             }
 
-            if (l == null) {
-                item {
-                    Text(
-                        if (!loaded) "正在加载…" else "这本安装包里没有内置「自学导读」数据。",
-                        fontSize = 13.sp, color = Dim,
-                        modifier = Modifier.fillMaxWidth().padding(top = 40.dp), textAlign = TextAlign.Center
-                    )
-                }
-            } else {
-                /* ---------- 板块标签 ---------- */
-                item {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 12.dp).horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        l.sections.forEachIndexed { i, item ->
-                            val on = i == secIdx
-                            Text(
-                                item.name,
-                                fontSize = 13.sp,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (on) androidx.compose.ui.graphics.Color.White else Body,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (on) Accent else Bg2)
-                                    .border(1.dp, if (on) Accent else Line, RoundedCornerShape(50))
-                                    .clickable { secIdx = i }
-                                    .padding(horizontal = 14.dp, vertical = 7.dp)
-                            )
-                        }
-                    }
-                }
-                /* 板块说明行 */
-                if (sec != null) {
-                    item {
+            /* ---------- 板块标签 ---------- */
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    l.sections.forEachIndexed { i, item ->
+                        val on = i == secIdx
                         Text(
-                            "${sec.en} · ${sec.blocks.size} 条",
-                            fontSize = 11.sp, color = Dim2,
-                            modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                            item.name,
+                            fontSize = 13.sp,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (on) androidx.compose.ui.graphics.Color.White else Body,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (on) Accent else Bg2)
+                                .border(1.dp, if (on) Accent else Line, RoundedCornerShape(50))
+                                .clickable { gotoSection(i) }
+                                .padding(horizontal = 14.dp, vertical = 7.dp)
                         )
                     }
-                    itemsIndexed(sec.blocks) { _, b -> BlockView(b, s) }
                 }
-                /* 页脚 */
+            }
+            /* 板块说明行 */
+            if (sec != null) {
                 item {
                     Text(
-                        "— 第 $lessonId 课 · ${sec?.name ?: ""} 完 —",
-                        fontSize = 11.sp, color = Dim2, textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(top = 22.dp)
+                        "${sec.en} · ${sec.blocks.size} 条",
+                        fontSize = 11.sp, color = Dim2,
+                        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
                     )
                 }
+                itemsIndexed(sec.blocks) { _, b -> BlockView(b, s) }
+            }
+            /* 页脚 */
+            item {
+                Text(
+                    "— 第 $lessonId 课 · ${sec?.name ?: ""} 完 —",
+                    fontSize = 11.sp, color = Dim2, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 22.dp)
+                )
             }
         }
     }

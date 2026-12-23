@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -108,15 +110,25 @@ fun VocabScreen() {
     }
     DisposableEffect(Unit) { onDispose { speaker.release() } }
 
-    val list = remember(query, topicIdx, version) {
-        val q = query.trim().lowercase()
+    // 搜索 = 定位，不再过滤：词表始终是当前章节（或全部章节）的完整词表
+    val list = remember(topicIdx) {
         val source = if (topicIdx >= 0) listOf(vocab.topics[topicIdx]) else vocab.topics
-        source.asSequence()
-            .flatMap { it.words.asSequence() }
-            .filter { w ->
-                q.isEmpty() || w.w.any { it.lowercase().contains(q) } || w.zh.contains(q)
-            }
-            .toList()
+        source.asSequence().flatMap { it.words.asSequence() }.toList()
+    }
+    val q = query.trim().lowercase()
+    // 命中的第一个词（q 为空时为 -1）；把 version 放进来：标记已学/星标后重新扫一遍保持最新
+    val matchIdx = remember(q, list, version) {
+        if (q.isEmpty()) -1
+        else list.indexOfFirst { w -> w.w.any { it.lowercase().contains(q) } || w.zh.contains(q) }
+    }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    // 搜索词变化 / 换章节 / 改范围后：把命中的词滚到列表最上面，方便顺着一路往下看
+    LaunchedEffect(q, list, matchIdx, cardMode) {
+        if (!cardMode && q.isNotEmpty() && matchIdx >= 0) {
+            listState.scrollToItem(matchIdx)
+        }
     }
 
     val totalWords = remember { vocab.topics.sumOf { it.words.size } }
@@ -259,26 +271,62 @@ fun VocabScreen() {
             } else {
                 Spacer(Modifier.weight(1f))
             }
-            Text("共 ${list.size} 词", fontSize = 11.sp, color = Dim2)
+            if (q.isNotEmpty() && matchIdx >= 0) {
+                Text("已定位 第 ${matchIdx + 1} / ${list.size} 词", fontSize = 11.sp, color = Accent,
+                    fontWeight = FontWeight.SemiBold)
+            } else {
+                Text("共 ${list.size} 词", fontSize = 11.sp, color = Dim2)
+            }
         }
 
-        if (list.isEmpty()) {
-            // 词库里没有：如果填了百度翻译 key，可以直接在线查
-            LookupPanel(query = query.trim(), speaker = speaker, hasQuery = query.isNotBlank())
-        } else if (cardMode) {
-            // 换章 / 改搜索词都要重建 pager：否则页码还停在上章的几百位，新章词少就直接越界崩
-            androidx.compose.runtime.key(topicIdx, query) {
-                WordPager(
-                    list = list, mode = mode, speaker = speaker, flags = flags,
-                    onChanged = { version++ }, onWord = { popupWord = it }
-                )
+        if (cardMode) {
+            if (q.isNotEmpty() && matchIdx < 0) {
+                // 卡片模式下没搜到：不折腾页码，直接给查词入口
+                LookupPanel(query = query.trim(), speaker = speaker, hasQuery = true)
+            } else {
+                // 换章 / 改搜索词都要重建 pager，并直接翻到命中的那一页
+                androidx.compose.runtime.key(topicIdx, q) {
+                    WordPager(
+                        list = list, mode = mode, speaker = speaker, flags = flags,
+                        initialPage = if (matchIdx >= 0) matchIdx else 0,
+                        onChanged = { version++ }, onWord = { popupWord = it }
+                    )
+                }
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize().padding(top = 6.dp)) {
-                items(list) { w ->
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(top = 6.dp)) {
+                if (q.isNotEmpty() && matchIdx < 0) {
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFFFF7E6))
+                                .border(1.dp, Color(0xFFF5D9A0), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (topicIdx >= 0) "本章没有「${query.trim()}」" else "词库里没有「${query.trim()}」",
+                                fontSize = 12.sp, color = Color(0xFF9A6B00), modifier = Modifier.weight(1f)
+                            )
+                            if (topicIdx >= 0) {
+                                Text(
+                                    "去全部章节找 →", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Accent,
+                                    modifier = Modifier.clickable {
+                                        topicIdx = -1
+                                        flags.edit().putInt("topic", -1).apply()
+                                    }.padding(start = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                    item { LookupPanel(query = query.trim(), speaker = speaker, hasQuery = true) }
+                }
+                itemsIndexed(list) { idx, w ->
                     WordCard(
                         word = w,
                         mode = mode,
+                        highlight = q.isNotEmpty() && idx == matchIdx,
                         prefetch = { speaker.prefetch(it) },
                         onWord = { popupWord = it },
                         learned = flags.getBoolean("learned_" + w.head, false),
@@ -426,10 +474,14 @@ private fun WordPager(
     mode: StudyMode,
     speaker: Speaker,
     flags: SharedPreferences,
+    initialPage: Int = 0,
     onChanged: () -> Unit,
     onWord: (String) -> Unit
 ) {
-    val state = rememberPagerState(pageCount = { list.size })
+    val state = rememberPagerState(
+        initialPage = initialPage.coerceIn(0, (list.size - 1).coerceAtLeast(0)),
+        pageCount = { list.size }
+    )
     val scope = rememberCoroutineScope()
 
     if (list.isEmpty()) {
@@ -639,6 +691,7 @@ private fun Masked(hidden: Boolean, onReveal: () -> Unit, content: @Composable (
 private fun WordCard(
     word: Word,
     mode: StudyMode,
+    highlight: Boolean = false,
     prefetch: (Int) -> Unit,
     onWord: (String) -> Unit,
     learned: Boolean,
@@ -658,8 +711,8 @@ private fun WordCard(
             .fillMaxWidth()
             .padding(bottom = 9.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Bg2)
-            .border(1.dp, Line, RoundedCornerShape(14.dp))
+            .background(if (highlight) AccentSoft else Bg2)
+            .border(if (highlight) 1.5.dp else 1.dp, if (highlight) Accent else Line, RoundedCornerShape(14.dp))
             .padding(horizontal = 13.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
