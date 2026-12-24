@@ -52,11 +52,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,7 +90,11 @@ fun VocabScreen() {
     val vocab = remember { DataRepository.vocab(ctx) }
     val flags = remember { ctx.getSharedPreferences("vocab_flags", Context.MODE_PRIVATE) }
 
+    // query = 输入框里正在打的字；submitted = 按回车后真正生效的搜索词。
+    // 只有提交才会滚动定位，删字/清空都不会把列表弹回最开始。
     var query by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf("") }
+    val kb = LocalSoftwareKeyboardController.current
     // 章节会记住：切 tab 回来、下次打开都还停在上次看的那一章
     var topicIdx by remember {
         mutableIntStateOf(flags.getInt("topic", -1).coerceIn(-1, vocab.topics.size - 1))
@@ -115,16 +123,15 @@ fun VocabScreen() {
         val source = if (topicIdx >= 0) listOf(vocab.topics[topicIdx]) else vocab.topics
         source.asSequence().flatMap { it.words.asSequence() }.toList()
     }
-    val q = query.trim().lowercase()
+    val q = submitted.trim().lowercase()
     // 命中的第一个词（q 为空时为 -1）；把 version 放进来：标记已学/星标后重新扫一遍保持最新
     val matchIdx = remember(q, list, version) {
         if (q.isEmpty()) -1
         else list.indexOfFirst { w -> w.w.any { it.lowercase().contains(q) } || w.zh.contains(q) }
     }
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
 
-    // 搜索词变化 / 换章节 / 改范围后：把命中的词滚到列表最上面，方便顺着一路往下看
+    // 只有「提交搜索」这一下才定位；换章节/改范围也重新定位一次
     LaunchedEffect(q, list, matchIdx, cardMode) {
         if (!cardMode && q.isNotEmpty() && matchIdx >= 0) {
             listState.scrollToItem(matchIdx)
@@ -144,9 +151,25 @@ fun VocabScreen() {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜单词或中文释义…", fontSize = 13.sp, color = Dim2) },
+            placeholder = { Text("搜单词或中文释义，回车定位…", fontSize = 13.sp, color = Dim2) },
             leadingIcon = { Icon(Icons.Filled.Search, null, tint = Dim2, modifier = Modifier.size(18.dp)) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    Text(
+                        "✕", fontSize = 15.sp, color = Dim2,
+                        modifier = Modifier.clickable {
+                            query = ""
+                            kb?.hide()
+                        }.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            },
             singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = {
+                submitted = query.trim()
+                kb?.hide()
+            }),
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -274,6 +297,8 @@ fun VocabScreen() {
             if (q.isNotEmpty() && matchIdx >= 0) {
                 Text("已定位 第 ${matchIdx + 1} / ${list.size} 词", fontSize = 11.sp, color = Accent,
                     fontWeight = FontWeight.SemiBold)
+            } else if (query.isNotBlank() && query.trim() != submitted.trim()) {
+                Text("回车定位", fontSize = 11.sp, color = Dim2)
             } else {
                 Text("共 ${list.size} 词", fontSize = 11.sp, color = Dim2)
             }
@@ -282,7 +307,7 @@ fun VocabScreen() {
         if (cardMode) {
             if (q.isNotEmpty() && matchIdx < 0) {
                 // 卡片模式下没搜到：不折腾页码，直接给查词入口
-                LookupPanel(query = query.trim(), speaker = speaker, hasQuery = true)
+                LookupPanel(query = submitted.trim(), speaker = speaker, hasQuery = true)
             } else {
                 // 换章 / 改搜索词都要重建 pager，并直接翻到命中的那一页
                 androidx.compose.runtime.key(topicIdx, q) {
@@ -306,7 +331,7 @@ fun VocabScreen() {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                if (topicIdx >= 0) "本章没有「${query.trim()}」" else "词库里没有「${query.trim()}」",
+                                if (topicIdx >= 0) "本章没有「${submitted.trim()}」" else "词库里没有「${submitted.trim()}」",
                                 fontSize = 12.sp, color = Color(0xFF9A6B00), modifier = Modifier.weight(1f)
                             )
                             if (topicIdx >= 0) {
@@ -320,7 +345,7 @@ fun VocabScreen() {
                             }
                         }
                     }
-                    item { LookupPanel(query = query.trim(), speaker = speaker, hasQuery = true) }
+                    item { LookupPanel(query = submitted.trim(), speaker = speaker, hasQuery = true) }
                 }
                 itemsIndexed(list) { idx, w ->
                     WordCard(

@@ -94,7 +94,7 @@ fun SettingsScreen(speaker: Speaker, onBack: () -> Unit) {
 
             SectionTitle("关于")
             InfoCard {
-                InfoRow("版本", "循声 XUNSHENG 1.20")
+                InfoRow("版本", "循声 XUNSHENG 1.21")
                 InfoRow("数据", "新概念英语四册 276 课 · 雅思词汇 22 章 3671 词 · 第二册自学导读 96 课")
                 InfoRow("隐私", "所有设置和数据只存在这台手机上，不上传")
             }
