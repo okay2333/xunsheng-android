@@ -263,14 +263,12 @@ class PlaybackService : MediaSessionService() {
                 LoopBus.onFamEvent?.invoke(2, i)
                 runCatching { p.seekTo(start) }
                 if (mode == LoopBus.FAM_STEP) {
+                    // 逐句过关：每播完一遍就停 STEP_HOLD_MS，停完再决定「同句再来一遍」还是「下一句」
                     LoopBus.loopDone += 1
-                    if (LoopBus.loopDone >= LoopBus.loopTarget.coerceAtLeast(1)) {
-                        LoopBus.loopDone = 0
-                        p.pause()
-                        LoopBus.holdUntil = System.currentTimeMillis() + STEP_HOLD_MS
-                        LoopBus.onFamEvent?.invoke(0, i)
-                        return
-                    }
+                    p.pause()
+                    LoopBus.holdUntil = System.currentTimeMillis() + STEP_HOLD_MS
+                    LoopBus.onFamEvent?.invoke(0, i)
+                    return
                 }
                 if (!p.playWhenReady) p.play()
             } else if (pos < start - 600) {

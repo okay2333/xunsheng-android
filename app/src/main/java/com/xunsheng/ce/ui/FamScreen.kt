@@ -571,6 +571,7 @@ private fun FamPlayerScreen(
         )
     }
     var waitLeft by remember { mutableIntStateOf(0) }
+    var playedNow by remember { mutableIntStateOf(0) }
     val revealed = remember(act.f, sub) { mutableStateMapOf<Int, Boolean>() }
     val revealZh = remember(act.f, sub) { mutableStateMapOf<Int, Boolean>() }
     val bits = remember(doneVer, act.f) { FamProgress.bits(ctx, ep.id, act.act, lines.size) }
@@ -660,9 +661,10 @@ private fun FamPlayerScreen(
         c.addListener(l)
         LoopBus.onFamEvent = { ev, idx ->
             when (ev) {
-                0 -> {                 // 过关播满遍数：暂停并留 3 秒喘息
+                0 -> {                 // 一遍播完：停下来留 3 秒（每一遍都停）
                     waiting = true
                     waitLeft = STEP_GAP_SEC
+                    playedNow = LoopBus.loopDone
                     if (idx >= 0) current = idx
                 }
                 1 -> finished = true  // 整幕播完
@@ -768,14 +770,24 @@ private fun FamPlayerScreen(
         }
     }
 
-    /* 逐句过关：暂停 3 秒后自动进入下一句（点「再听」或自己按播放会取消） */
+    /* 暂停时重放本句（遍数继续累加） */
+    fun replayLine() {
+        waiting = false
+        LoopBus.holdUntil = 0
+        controller?.seekTo(lines.getOrNull(current)?.s ?: 0L)
+        controller?.play()
+    }
+
+    /* 逐句过关：每遍之间停 STEP_GAP_SEC 秒；
+       还没到设定遍数 → 同句再来一遍，已到 → 进入下一句（点「再听」可打断自动继续） */
     LaunchedEffect(waiting) {
         if (!waiting) return@LaunchedEffect
         while (waiting && waitLeft > 0) {
             delay(1000)
             waitLeft--
         }
-        if (waiting) goNext()
+        if (!waiting) return@LaunchedEffect
+        if (playedNow >= LoopBus.loopTarget.coerceAtLeast(1)) goNext() else replayLine()
     }
 
     /* 单句卡片视图与播放位置双向同步 */
@@ -1093,18 +1105,16 @@ private fun FamPlayerScreen(
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val more = playedNow >= target
                             Text(
-                                if (waitLeft > 0) "本句已播 $target 遍 · $waitLeft 秒后继续"
-                                else "本句已播 $target 遍",
+                                if (more) "已播 $target 遍 · $waitLeft 秒后进入下一句"
+                                else "第 $playedNow / $target 遍 · $waitLeft 秒后重播本句",
                                 fontSize = 11.5.sp, color = Ink,
                                 modifier = Modifier.weight(1f)
                             )
-                            PillBtn("↻ 再听", primary = false) {
-                                waiting = false
-                                LoopBus.loopDone = 0
-                                LoopBus.holdUntil = 0
-                                controller?.seekTo(lines.getOrNull(current)?.s ?: 0L)
-                                controller?.play()
+                            PillBtn(if (more) "↻ 再听" else "跳过停顿", primary = false) {
+                                if (more) LoopBus.loopDone = 0
+                                replayLine()
                             }
                             Spacer(Modifier.width(6.dp))
                             PillBtn("下一句 →", primary = true) { goNext() }
