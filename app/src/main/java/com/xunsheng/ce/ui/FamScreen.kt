@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.xunsheng.ce.ui
 
 import android.app.Activity
@@ -25,6 +27,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
@@ -35,6 +39,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -107,6 +112,11 @@ enum class FamMode(val label: String, val code: Int) {
 }
 
 enum class FamSub(val label: String) { BLIND("盲听"), EN("英文"), BOTH("双语") }
+
+enum class FamView(val label: String, val hint: String) { LYRICS("歌词", "歌词"), CARD("单句", "单句") }
+
+/** 逐句过关：一句播完后停顿几秒再自动进下一句，给跟读和回忆留时间 */
+private const val STEP_GAP_SEC = 3
 
 private val FAM_SPEEDS = listOf(0.75f, 1f, 1.25f, 1.5f)
 private val FAM_TARGETS = listOf(1, 2, 3, 5)
@@ -554,12 +564,20 @@ private fun FamPlayerScreen(
     var errMsg by remember { mutableStateOf<String?>(null) }
     var doneVer by remember { mutableIntStateOf(0) }
     var popupWord by remember { mutableStateOf<String?>(null) }
+    var view by remember {
+        mutableStateOf(
+            runCatching { FamView.valueOf(setPrefs.getString("fam_view", "LYRICS") ?: "LYRICS") }
+                .getOrDefault(FamView.LYRICS)
+        )
+    }
+    var waitLeft by remember { mutableIntStateOf(0) }
     val revealed = remember(act.f, sub) { mutableStateMapOf<Int, Boolean>() }
     val revealZh = remember(act.f, sub) { mutableStateMapOf<Int, Boolean>() }
     val bits = remember(doneVer, act.f) { FamProgress.bits(ctx, ep.id, act.act, lines.size) }
     val doneCount = bits.count { it }
 
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = max(0, current - 1))
+    val pagerState = rememberPagerState(initialPage = current, pageCount = { lines.size })
 
     /* 屏幕常亮：手放桌上跟读时不想屏幕灭 */
     DisposableEffect(Unit) {
@@ -641,8 +659,9 @@ private fun FamPlayerScreen(
         c.addListener(l)
         LoopBus.onFamEvent = { ev, idx ->
             when (ev) {
-                0 -> {                 // 过关播满遍数，暂停等操作
+                0 -> {                 // 过关播满遍数：暂停并留 3 秒喘息
                     waiting = true
+                    waitLeft = STEP_GAP_SEC
                     if (idx >= 0) current = idx
                 }
                 1 -> finished = true  // 整幕播完
@@ -740,8 +759,31 @@ private fun FamPlayerScreen(
         } else if (actIdx + 1 < ep.acts.size) {
             onSwitchAct(actIdx + 1)
         } else {
-            jumpTo(0)
+            finished = true
+            controller?.pause()
         }
+    }
+
+    /* 逐句过关：暂停 3 秒后自动进入下一句（点「再听」或自己按播放会取消） */
+    LaunchedEffect(waiting) {
+        if (!waiting) return@LaunchedEffect
+        while (waiting && waitLeft > 0) {
+            delay(1000)
+            waitLeft--
+        }
+        if (waiting) goNext()
+    }
+
+    /* 单句卡片视图与播放位置双向同步 */
+    LaunchedEffect(current, view) {
+        if (view != FamView.CARD) return@LaunchedEffect
+        if (!pagerState.isScrollInProgress && pagerState.currentPage != current) {
+            runCatching { pagerState.animateScrollToPage(current) }
+        }
+    }
+    LaunchedEffect(pagerState.settledPage, view) {
+        if (view != FamView.CARD) return@LaunchedEffect
+        if (pagerState.settledPage != current) jumpTo(pagerState.settledPage)
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -783,6 +825,19 @@ private fun FamPlayerScreen(
                         modifier = Modifier.padding(top = 1.dp)
                     )
                 }
+
+                // 视图切换：歌词列表 ⇄ 单句卡片
+                Text(
+                    if (view == FamView.LYRICS) "单句" else "歌词",
+                    fontSize = 11.sp, color = Body,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Bg3)
+                        .clickable {
+                            view = if (view == FamView.LYRICS) FamView.CARD else FamView.LYRICS
+                            setPrefs.edit().putString("fam_view", view.name).apply()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+                Spacer(Modifier.width(6.dp))
 
                 // 字幕档位：右上角一枚，点一下切换
                 Text(
@@ -842,117 +897,195 @@ private fun FamPlayerScreen(
                 }
             }
 
-            /* ---------- 句子列表 ---------- */
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
-                contentPadding = PaddingValues(vertical = 4.dp)
-            ) {
-                itemsIndexed(lines) { i, line ->
-                    val active = i == current
-                    val done = i < bits.size && bits[i]
-                    val showEn = sub != FamSub.BLIND || revealed[i] == true
+            /* ---------- 句子列表 / 单句卡片 ---------- */
+            if (view == FamView.LYRICS) {
+                /* ---------- 句子列表 ---------- */
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    itemsIndexed(lines) { i, line ->
+                        val active = i == current
+                        val done = i < bits.size && bits[i]
+                        val showEn = sub != FamSub.BLIND || revealed[i] == true
+                        val showZh = when (sub) {
+                            FamSub.BOTH -> true
+                            FamSub.EN -> revealZh[i] == true
+                            FamSub.BLIND -> revealed[i] == true && line.zh.isNotEmpty()
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) Bg2 else Color.Transparent)
+                                .border(
+                                    if (active) 1.5.dp else 0.dp,
+                                    if (active) Accent.copy(alpha = 0.45f) else Color.Transparent,
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .clickable { jumpTo(i) }
+                                .padding(horizontal = 10.dp, vertical = 10.dp)
+                        ) {
+                            // 左边：句序 + 已听小点
+                            Column(
+                                Modifier.width(26.dp).padding(top = 3.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                val sn = if (i + 1 < 10) "0${i + 1}" else "${i + 1}"
+                                Text(
+                                    sn, fontSize = 9.5.sp,
+                                    color = if (active) Accent else Dim2,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                                )
+                                if (done) {
+                                    Box(
+                                        Modifier.padding(top = 4.dp).size(5.dp).clip(CircleShape)
+                                            .background(Accent2)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+
+                            Column(Modifier.weight(1f)) {
+                                if (showEn) {
+                                    ClickableText(
+                                        text = AnnotatedString(line.en),
+                                        style = TextStyle(
+                                            fontSize = 15.5.sp,
+                                            lineHeight = 23.sp,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (active) Ink else Body
+                                        ),
+                                        onClick = { off -> wordAt(line.en, off)?.let { w -> popupWord = w } }
+                                    )
+                                } else {
+                                    Box(
+                                        Modifier.clip(RoundedCornerShape(6.dp))
+                                            .clickable { revealed[i] = true }
+                                            .then(
+                                                if (Build.VERSION.SDK_INT >= 31) Modifier.blur(12.dp)
+                                                else Modifier.alpha(0.10f)
+                                            )
+                                    ) {
+                                        Text(
+                                            line.en, fontSize = 15.5.sp, lineHeight = 23.sp,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (active) Ink else Body
+                                        )
+                                    }
+                                                                   if (active) {
+                                        Text(
+                                            "点击偷看字幕", fontSize = 9.5.sp, color = Dim2,
+                                            modifier = Modifier.padding(top = 3.dp)
+                                        )
+                                    }
+                                }
+                                if (line.zh.isNotEmpty()) {
+                                    if (showZh) {
+                                        Text(
+                                            line.zh, fontSize = 12.5.sp,
+                                            color = if (active) Accent else Dim, lineHeight = 18.sp,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                    } else if (sub == FamSub.EN) {
+                                        Icon(
+                                            Icons.Filled.Translate, "显示翻译", tint = Dim2,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                                .clip(RoundedCornerShape(9.dp)).background(Bg3)
+                                                .clickable { revealZh[i] = true }
+                                                .padding(5.dp)
+                                                .size(13.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+
+                        }
+                    }
+                    item { Spacer(Modifier.height(6.dp)) }
+                }
+            } else {
+                /* 单句卡片：一句一屏，播完自动滑到下一句，也能左右滑自己找 */
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 26.dp, vertical = 6.dp),
+                    pageSpacing = 14.dp
+                ) { page ->
+                    val line = lines[page]
+                    val done = page < bits.size && bits[page]
+                    val showEn = sub != FamSub.BLIND || revealed[page] == true
                     val showZh = when (sub) {
                         FamSub.BOTH -> true
-                        FamSub.EN -> revealZh[i] == true
-                        FamSub.BLIND -> revealed[i] == true && line.zh.isNotEmpty()
+                        FamSub.EN -> revealZh[page] == true
+                        FamSub.BLIND -> revealed[page] == true && line.zh.isNotEmpty()
                     }
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (active) Bg2 else Color.Transparent)
+                    Column(
+                        Modifier.fillMaxSize()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Bg2)
                             .border(
-                                if (active) 1.5.dp else 0.dp,
-                                if (active) Accent.copy(alpha = 0.45f) else Color.Transparent,
-                                RoundedCornerShape(14.dp)
+                                1.5.dp,
+                                if (page == current) Accent.copy(alpha = 0.45f) else Line,
+                                RoundedCornerShape(20.dp)
                             )
-                            .clickable { jumpTo(i) }
-                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                            .padding(horizontal = 18.dp, vertical = 18.dp)
                     ) {
-                        // 左边：句序 + 已听小点
-                        Column(
-                            Modifier.width(26.dp).padding(top = 3.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            val sn = if (i + 1 < 10) "0${i + 1}" else "${i + 1}"
-                            Text(
-                                sn, fontSize = 9.5.sp,
-                                color = if (active) Accent else Dim2,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("第 ${page + 1} / ${lines.size} 句", fontSize = 11.sp, color = Dim2)
+                            Spacer(Modifier.weight(1f))
+                            if (done) Text("已听", fontSize = 10.5.sp, color = Accent2)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (showEn) {
+                            ClickableText(
+                                text = AnnotatedString(line.en),
+                                style = TextStyle(
+                                    fontSize = 19.sp, lineHeight = 30.sp,
+                                    fontWeight = FontWeight.Medium, color = Ink
+                                ),
+                                onClick = { off -> wordAt(line.en, off)?.let { w -> popupWord = w } }
                             )
-                            if (done) {
-                                Box(
-                                    Modifier.padding(top = 4.dp).size(5.dp).clip(CircleShape)
-                                        .background(Accent2)
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(6.dp))
-
-                        Column(Modifier.weight(1f)) {
-                            if (showEn) {
-                                ClickableText(
-                                    text = AnnotatedString(line.en),
-                                    style = TextStyle(
-                                        fontSize = 15.5.sp,
-                                        lineHeight = 23.sp,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (active) Ink else Body
-                                    ),
-                                    onClick = { off -> wordAt(line.en, off)?.let { w -> popupWord = w } }
-                                )
-                            } else {
-                                Box(
-                                    Modifier.clip(RoundedCornerShape(6.dp))
-                                        .clickable { revealed[i] = true }
-                                        .then(
-                                            if (Build.VERSION.SDK_INT >= 31) Modifier.blur(12.dp)
-                                            else Modifier.alpha(0.10f)
-                                        )
-                                ) {
-                                    Text(
-                                        line.en, fontSize = 15.5.sp, lineHeight = 23.sp,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (active) Ink else Body
-                                    )
-                                }
-                            }
-                            if (line.zh.isNotEmpty()) {
-                                if (showZh) {
-                                    Text(
-                                        line.zh, fontSize = 12.5.sp,
-                                        color = if (active) Accent else Dim, lineHeight = 18.sp,
-                                        modifier = Modifier.padding(top = 4.dp)
-                                    )
-                                } else if (sub == FamSub.EN) {
-                                    Text(
-                                        "显示翻译", fontSize = 10.sp, color = Dim2,
-                                        modifier = Modifier.padding(top = 4.dp)
-                                            .clip(RoundedCornerShape(50)).background(Bg3)
-                                            .clickable { revealZh[i] = true }
-                                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        // 播放中的那一句右侧给「单句重播」
-                        if (active) {
+                        } else {
                             Box(
-                                Modifier.padding(start = 6.dp).size(30.dp).clip(CircleShape)
-                                    .background(AccentSoft)
-                                    .clickable {
-                                        LoopBus.loopDone = 0
-                                        waiting = false
-                                        controller?.seekTo(line.s)
-                                        controller?.play()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) { Text("↻", fontSize = 15.sp, color = Accent) }
+                                Modifier.clip(RoundedCornerShape(8.dp))
+                                    .clickable { revealed[page] = true }
+                                    .then(
+                                        if (Build.VERSION.SDK_INT >= 31) Modifier.blur(14.dp)
+                                        else Modifier.alpha(0.10f)
+                                    )
+                            ) {
+                                Text(
+                                    line.en, fontSize = 19.sp, lineHeight = 30.sp,
+                                    fontWeight = FontWeight.Medium, color = Ink
+                                )
+                            }
+                            Text(
+                                "点击偷看字幕", fontSize = 11.sp, color = Dim2,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
                         }
+                        Spacer(Modifier.height(12.dp))
+                        if (line.zh.isNotEmpty()) {
+                            if (showZh) {
+                                Text(line.zh, fontSize = 13.sp, color = Dim, lineHeight = 20.sp)
+                            } else if (sub == FamSub.EN) {
+                                Icon(
+                                    Icons.Filled.Translate, "显示翻译", tint = Dim2,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(Bg3)
+                                        .clickable { revealZh[page] = true }
+                                        .padding(6.dp)
+                                        .size(18.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Text("左右滑动切换句子", fontSize = 10.sp, color = Dim2)
                     }
                 }
-                item { Spacer(Modifier.height(6.dp)) }
             }
 
             /* ---------- 底部控制 ---------- */
@@ -966,8 +1099,12 @@ private fun FamPlayerScreen(
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("本句已播 $target 遍", fontSize = 11.5.sp, color = Ink,
-                                modifier = Modifier.weight(1f))
+                            Text(
+                                if (waitLeft > 0) "本句已播 $target 遍 · $waitLeft 秒后继续"
+                                else "本句已播 $target 遍",
+                                fontSize = 11.5.sp, color = Ink,
+                                modifier = Modifier.weight(1f)
+                            )
                             PillBtn("↻ 再听", primary = false) {
                                 waiting = false
                                 LoopBus.loopDone = 0
