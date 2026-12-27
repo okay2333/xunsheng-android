@@ -14,6 +14,11 @@ object LoopBus {
     const val FOLLOW = 2
     const val BOOK = 3
 
+    /* 精听（走遍美国）：句子有明确的起止时间 ends[]，不是「下一句起点」推出来的 */
+    const val FAM_ALL = 4     // 整幕连播：不循环，播完通知界面
+    const val FAM_LOOP = 5    // 单句无限循环：到句尾回卷
+    const val FAM_STEP = 6    // 逐句过关：每句播 loopTarget 遍后自动暂停，通知界面
+
     /** 当前循环档 */
     @Volatile
     var mode: Int = BOOK
@@ -29,6 +34,33 @@ object LoopBus {
     /** 当前册号（1–4） */
     @Volatile
     var book: Int = 2
+
+    /** 精听：每句的结束时间（毫秒），和 lines（每句开始时间）一一对应 */
+    @Volatile
+    var ends: LongArray = LongArray(0)
+
+    /** 逐句过关：每句播几遍 */
+    @Volatile
+    var loopTarget: Int = 3
+
+    /** 逐句过关：这一次句子已经播了几遍 */
+    @Volatile
+    var loopDone: Int = 0
+
+    /** 服务里当前装着的是不是精听音频（统计记到走遍美国，不记到新概念） */
+    @Volatile
+    var fam: Boolean = false
+    @Volatile
+    var famEp: Int = 0
+    @Volatile
+    var famAct: Int = 0
+
+    /**
+     * 精听事件：0 = 逐句过关播满遍数已暂停（等用户点「再听一遍 / 下一句」）；
+     * 1 = 整幕连播播完。
+     */
+    @Volatile
+    var onFamEvent: ((Int) -> Unit)? = null
 
     /** 服务里当前已装载的课，避免切 tab 回来时重新装载、把播放位置清掉 */
     @Volatile

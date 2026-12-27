@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.LaunchedEffect
 import com.xunsheng.ce.data.DataRepository
+import com.xunsheng.ce.data.FamProgress
+import com.xunsheng.ce.data.FamRepo
 import com.xunsheng.ce.data.StatsStore
 import kotlin.math.max
 import kotlin.math.min
@@ -227,6 +229,30 @@ fun StatsScreen(
                         modifier = Modifier.padding(start = 10.dp)
                     )
                 }
+            }
+        }
+
+        /* 走遍美国 · 精听 */
+        item {
+            val lib = remember { FamRepo.lib(ctx) }
+            val famDone = remember(data) { FamProgress.totalDone(ctx, lib) }
+            val famLines = remember(lib) { FamProgress.totalLines(lib) }
+            val famActsDone = remember(data) { FamProgress.actsDone(ctx, lib) }
+            Column(
+                Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(Bg2)
+                    .border(1.dp, Line, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 13.dp, vertical = 12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("走遍美国 · 精听", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Spacer(Modifier.weight(1f))
+                    Text("${store.famSec() / 60} 分钟 · ${store.famCount()} 次", fontSize = 12.sp, color = Dim)
+                }
+                Text(
+                    "已精听 $famDone/$famLines 句 · 过关 $famActsDone/${lib.episodes.sumOf { it.acts.size }} 幕",
+                    fontSize = 11.sp, color = Dim2, modifier = Modifier.padding(top = 4.dp)
+                )
             }
         }
 

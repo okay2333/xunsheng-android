@@ -63,7 +63,9 @@ data class StatsData(
     /** key 形如 "2-15"，即「册-课」 */
     val lessons: Map<String, LessonStat> = emptyMap(),
     val days: Map<String, DayStat> = emptyMap(),
-    val goal: Int = 30
+    val goal: Int = 30,
+    /** 精听（走遍美国）：key 形如 "5-2"，即「集-幕」 */
+    val fam: Map<String, LessonStat> = emptyMap()
 )
 
 fun statKey(book: Int, index: Int): String = "$book-$index"

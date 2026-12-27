@@ -65,11 +65,20 @@ class PlaybackService : MediaSessionService() {
         if (accSec < 1.0) return
         accSec -= 1.0
         val store = StatsHolder.of(this)
-        store.addSecond(LoopBus.book, LoopBus.lesson)
-        sessionSec++
-        if (sessionSec >= 5 && !counted) {
-            store.addCount(LoopBus.book, LoopBus.lesson)
-            counted = true
+        if (LoopBus.fam) {
+            store.addFamSecond(LoopBus.famEp, LoopBus.famAct)
+            sessionSec++
+            if (sessionSec >= 5 && !counted) {
+                store.addFamCount(LoopBus.famEp, LoopBus.famAct)
+                counted = true
+            }
+        } else {
+            store.addSecond(LoopBus.book, LoopBus.lesson)
+            sessionSec++
+            if (sessionSec >= 5 && !counted) {
+                store.addCount(LoopBus.book, LoopBus.lesson)
+                counted = true
+            }
         }
     }
 
@@ -94,8 +103,14 @@ class PlaybackService : MediaSessionService() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) retries = 0
                 if (playbackState == Player.STATE_ENDED) {
-                    // 单句 / 跟读：万一还是走到文件尾，拉回锁定句
-                    if (LoopBus.mode == LoopBus.ONE || LoopBus.mode == LoopBus.FOLLOW) {
+                    // 精听：整幕连播到结尾 → 通知界面「本幕播完」；单句循环/过关万一走到文件尾，拉回本句
+                    if (LoopBus.mode == LoopBus.FAM_ALL) {
+                        LoopBus.onFamEvent?.invoke(1)
+                    } else if (LoopBus.mode == LoopBus.FAM_LOOP || LoopBus.mode == LoopBus.FAM_STEP) {
+                        p.seekTo(LoopBus.lines.getOrNull(LoopBus.anchor) ?: 0L)
+                        if (LoopBus.mode == LoopBus.FAM_LOOP) p.play()
+                        else p.pause()
+                    } else if (LoopBus.mode == LoopBus.ONE || LoopBus.mode == LoopBus.FOLLOW) {
                         p.seekTo(LoopBus.lines.getOrNull(LoopBus.anchor) ?: 0L)
                         p.play()
                     }
@@ -200,7 +215,7 @@ class PlaybackService : MediaSessionService() {
         val mode = LoopBus.mode
         val want = if (mode == LoopBus.BOOK) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
         if (p.repeatMode != want) p.repeatMode = want
-        if (mode == LoopBus.OFF || mode == LoopBus.BOOK) return
+        if (mode == LoopBus.OFF || mode == LoopBus.BOOK || mode == LoopBus.FAM_ALL) return
 
         val arr = LoopBus.lines
         if (arr.isEmpty() || followPending) return
@@ -208,9 +223,31 @@ class PlaybackService : MediaSessionService() {
 
         val i = LoopBus.anchor.coerceIn(0, arr.size - 1)
         val start = arr[i]
+        val pos = p.currentPosition
+
+        /* 精听：句尾有明确时间，提前 150ms 断开，不把下一句开头带进来 */
+        if (mode == LoopBus.FAM_LOOP || mode == LoopBus.FAM_STEP) {
+            val fe = LoopBus.ends.getOrElse(i) { if (i + 1 < arr.size) arr[i + 1] else p.duration }
+            val stopAt = maxOf(start + 300L, fe - 150L)
+            if (pos >= stopAt || pos < start - 600) {
+                if (mode == LoopBus.FAM_STEP) {
+                    LoopBus.loopDone += 1
+                    if (LoopBus.loopDone >= LoopBus.loopTarget.coerceAtLeast(1)) {
+                        LoopBus.loopDone = 0
+                        runCatching { p.seekTo(start) }
+                        p.pause()
+                        LoopBus.onFamEvent?.invoke(0)
+                        return
+                    }
+                }
+                runCatching { p.seekTo(start) }
+                if (!p.playWhenReady) p.play()
+            }
+            return
+        }
+
         var end = if (i + 1 < arr.size) arr[i + 1] else p.duration
         if (end <= start) end = start + 8000
-        val pos = p.currentPosition
 
         when (mode) {
             LoopBus.ONE -> {

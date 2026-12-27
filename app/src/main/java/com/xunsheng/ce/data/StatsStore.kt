@@ -27,6 +27,7 @@ class StatsStore(context: Context) {
         private set
 
     private var lastCountAt = 0L
+    private var lastFamCountAt = 0L
     private var secSinceSave = 0
 
     private fun load(): StatsData {
@@ -92,6 +93,46 @@ class StatsStore(context: Context) {
         flush()
     }
 
+    /* ---------- 精听（走遍美国）：key = "集-幕" ---------- */
+
+    private fun famKey(ep: Int, act: Int) = "$ep-$act"
+
+    fun famStat(ep: Int, act: Int): LessonStat = data.fam[famKey(ep, act)] ?: LessonStat()
+
+    /** 精听播放中每秒调用（由播放服务记账，锁屏也照记） */
+    fun addFamSecond(ep: Int, act: Int) {
+        val k = famKey(ep, act)
+        val today = today()
+        val ls = data.fam[k] ?: LessonStat()
+        val ds = data.days[today] ?: DayStat()
+        data = data.copy(
+            fam = data.fam + (k to ls.copy(sec = ls.sec + 1)),
+            days = data.days + (today to ds.copy(sec = ds.sec + 1))
+        )
+        if (++secSinceSave >= 20) {
+            secSinceSave = 0
+            persist(data)
+        }
+    }
+
+    fun addFamCount(ep: Int, act: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastFamCountAt < 10 * 60 * 1000L) return
+        lastFamCountAt = now
+        val k = famKey(ep, act)
+        val today = today()
+        val ls = data.fam[k] ?: LessonStat()
+        val ds = data.days[today] ?: DayStat()
+        data = data.copy(
+            fam = data.fam + (k to ls.copy(count = ls.count + 1)),
+            days = data.days + (today to ds.copy(count = ds.count + 1))
+        )
+        flush()
+    }
+
+    fun famSec(): Long = data.fam.values.sumOf { it.sec }
+    fun famCount(): Int = data.fam.values.sumOf { it.count }
+
     fun flush() = persist(data)
 
     /** 手动改某一课的时长（分 + 秒）与次数；今日数据同步增减 */
@@ -130,8 +171,8 @@ class StatsStore(context: Context) {
     fun bookCount(book: Int): Int =
         data.lessons.entries.sumOf { (k, v) -> if (parseStatKey(k)?.first == book) v.count else 0 }
 
-    fun totalSec(): Long = data.lessons.values.sumOf { it.sec }
-    fun totalCount(): Int = data.lessons.values.sumOf { it.count }
+    fun totalSec(): Long = data.lessons.values.sumOf { it.sec } + data.fam.values.sumOf { it.sec }
+    fun totalCount(): Int = data.lessons.values.sumOf { it.count } + data.fam.values.sumOf { it.count }
 
     private fun weekStart(): java.util.Calendar {
         val cal = java.util.Calendar.getInstance()

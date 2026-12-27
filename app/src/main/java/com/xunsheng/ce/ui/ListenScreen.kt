@@ -179,7 +179,8 @@ fun ListenScreen(
         val u = units.getOrNull(lessonIndex) ?: return@LaunchedEffect
         lines = parseLrc(u.lrc)
         seekPreview = null
-        val sameAsLoaded = LoopBus.book == book && LoopBus.loadedLesson == lessonIndex
+        // 精听（走遍美国）的音频也装在同一个播放器里，必须连带判断 fam，否则会把精听音频误当成课文
+        val sameAsLoaded = !LoopBus.fam && LoopBus.book == book && LoopBus.loadedLesson == lessonIndex
         LoopBus.lesson = lessonIndex
         if (sameAsLoaded && c.mediaItemCount > 0) {
             // 已经装着这一课：只把句子表同步过去，别动播放进度
@@ -188,6 +189,8 @@ fun ListenScreen(
             if (c.duration > 0) durationSec = c.duration / 1000.0
             return@LaunchedEffect
         }
+        LoopBus.fam = false
+        LoopBus.ends = LongArray(0)
         currentIndex = -1
         anchor = 0
         posSec = 0.0

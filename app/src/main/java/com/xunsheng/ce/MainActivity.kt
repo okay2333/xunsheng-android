@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +45,7 @@ import com.xunsheng.ce.ui.Bg2
 import com.xunsheng.ce.ui.Dim
 import com.xunsheng.ce.ui.Line
 import com.xunsheng.ce.ui.ListenScreen
+import com.xunsheng.ce.ui.FamScreen
 import com.xunsheng.ce.ui.NceTheme
 import com.xunsheng.ce.ui.ProfileScreen
 import com.xunsheng.ce.ui.VocabScreen
@@ -111,8 +113,9 @@ private fun AppRoot() {
                 NavigationBar(containerColor = Bg2, tonalElevation = 0.dp) {
                     val items = listOf(
                         Triple("听课", Icons.Filled.Headphones, 0),
-                        Triple("词汇", Icons.AutoMirrored.Filled.MenuBook, 1),
-                        Triple("我的", Icons.Filled.Person, 2)
+                        Triple("精听", Icons.Filled.GraphicEq, 1),
+                        Triple("词汇", Icons.AutoMirrored.Filled.MenuBook, 2),
+                        Triple("我的", Icons.Filled.Person, 3)
                     )
                     items.forEach { (label, icon, index) ->
                         NavigationBarItem(
@@ -136,7 +139,8 @@ private fun AppRoot() {
         Box(Modifier.fillMaxSize().padding(padding)) {
             when (tab) {
                 0 -> ListenScreen(holder, store, prefs, book, ::switchBook)
-                1 -> VocabScreen()
+                1 -> FamScreen(holder, store, speaker)
+                2 -> VocabScreen()
                 else -> ProfileScreen(store, book, ::switchBook, speaker)
             }
         }
