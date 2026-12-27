@@ -48,7 +48,7 @@ class PlaybackService : MediaSessionService() {
     /** 每 120ms 校一次位置：单句回卷 / 跟读留白都在这跑，界面关掉也不受影响 */
     private val ticker = object : Runnable {
         override fun run() {
-            handler.postDelayed(this, 120)
+            handler.postDelayed(this, 70)
             val p = player ?: return
             runCatching {
                 selfHeal(p)
@@ -257,7 +257,8 @@ class PlaybackService : MediaSessionService() {
         /* 精听：句尾有明确时间，提前 150ms 断开，不把下一句开头带进来 */
         if (mode == LoopBus.FAM_LOOP || mode == LoopBus.FAM_STEP) {
             val fe = LoopBus.ends.getOrElse(i) { if (i + 1 < arr.size) arr[i + 1] else p.duration }
-            val stopAt = maxOf(start + 300L, fe - 150L)
+            // 只提前 40ms 断开：原来的 150ms 会让短句吃掉尾词（for?、to. 之类）
+            val stopAt = maxOf(start + 240L, fe - 40L)
             if (pos >= stopAt) {
                 // 这一句完整播完了一遍 → 通知界面标记「已听」
                 LoopBus.onFamEvent?.invoke(2, i)
