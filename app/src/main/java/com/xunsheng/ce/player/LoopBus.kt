@@ -64,6 +64,13 @@ object LoopBus {
     @Volatile
     var onFamEvent: ((Int, Int) -> Unit)? = null
 
+    /**
+     * 逐句过关的句间停顿：暂停保持到这个时间点（System.currentTimeMillis 毫秒）。
+     * 期间服务端绝不自愈播放、不推进，确保每句之间真的停够，不会被 ticker 抢先播。
+     */
+    @Volatile
+    var holdUntil: Long = 0L
+
     /** 服务里当前已装载的课，避免切 tab 回来时重新装载、把播放位置清掉 */
     @Volatile
     var loadedLesson: Int = -1

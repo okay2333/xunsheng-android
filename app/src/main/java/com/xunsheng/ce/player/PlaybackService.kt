@@ -203,6 +203,7 @@ class PlaybackService : MediaSessionService() {
             stuckTicks = 0
             return
         }
+        if (System.currentTimeMillis() < LoopBus.holdUntil) { stuckTicks = 0; return }
         val shouldPlay = p.playWhenReady && p.playbackState == Player.STATE_READY
         if (shouldPlay && !p.isPlaying) {
             stuckTicks++
@@ -247,6 +248,8 @@ class PlaybackService : MediaSessionService() {
         if (arr.isEmpty() || followPending) return
         if (!p.isPlaying || p.playbackState != Player.STATE_READY) return
 
+        if (System.currentTimeMillis() < LoopBus.holdUntil) return
+
         val i = LoopBus.anchor.coerceIn(0, arr.size - 1)
         val start = arr[i]
         val pos = p.currentPosition
@@ -264,6 +267,7 @@ class PlaybackService : MediaSessionService() {
                     if (LoopBus.loopDone >= LoopBus.loopTarget.coerceAtLeast(1)) {
                         LoopBus.loopDone = 0
                         p.pause()
+                        LoopBus.holdUntil = System.currentTimeMillis() + STEP_HOLD_MS
                         LoopBus.onFamEvent?.invoke(0, i)
                         return
                     }
@@ -330,5 +334,7 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private const val CHANNEL_ID = "xunsheng_playback"
         private const val NOTIF_ID = 1001
+        /** 逐句过关：一句播完后停顿多久才继续（毫秒） */
+        private const val STEP_HOLD_MS = 3000L
     }
 }

@@ -600,6 +600,7 @@ private fun FamPlayerScreen(
         LoopBus.ends = ends
         LoopBus.loopTarget = target
         LoopBus.loopDone = 0
+        LoopBus.holdUntil = 0
         LoopBus.update(mode.code, starts)
         LoopBus.anchor = current
         seekPreview = null
@@ -717,6 +718,7 @@ private fun FamPlayerScreen(
         current = idx
         LoopBus.anchor = idx
         LoopBus.loopDone = 0
+        LoopBus.holdUntil = 0
         waiting = false
         finished = false
         controller?.seekTo(lines[idx].s)
@@ -729,6 +731,7 @@ private fun FamPlayerScreen(
         LoopBus.mode = m.code
         LoopBus.anchor = current
         LoopBus.loopDone = 0
+        LoopBus.holdUntil = 0
         waiting = false
         finished = false
         val c = controller ?: return
@@ -749,6 +752,7 @@ private fun FamPlayerScreen(
         }
         LoopBus.anchor = current
         LoopBus.loopDone = 0
+        LoopBus.holdUntil = 0
         waiting = false
         c.play()
     }
@@ -907,7 +911,6 @@ private fun FamPlayerScreen(
                 ) {
                     itemsIndexed(lines) { i, line ->
                         val active = i == current
-                        val done = i < bits.size && bits[i]
                         val showEn = sub != FamSub.BLIND || revealed[i] == true
                         val showZh = when (sub) {
                             FamSub.BOTH -> true
@@ -926,7 +929,7 @@ private fun FamPlayerScreen(
                                 .clickable { jumpTo(i) }
                                 .padding(horizontal = 10.dp, vertical = 10.dp)
                         ) {
-                            // 左边：句序 + 已听小点
+                            // 左边：句序
                             Column(
                                 Modifier.width(26.dp).padding(top = 3.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
@@ -937,12 +940,6 @@ private fun FamPlayerScreen(
                                     color = if (active) Accent else Dim2,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
                                 )
-                                if (done) {
-                                    Box(
-                                        Modifier.padding(top = 4.dp).size(5.dp).clip(CircleShape)
-                                            .background(Accent2)
-                                    )
-                                }
                             }
                             Spacer(Modifier.width(6.dp))
 
@@ -1014,7 +1011,6 @@ private fun FamPlayerScreen(
                     pageSpacing = 14.dp
                 ) { page ->
                     val line = lines[page]
-                    val done = page < bits.size && bits[page]
                     val showEn = sub != FamSub.BLIND || revealed[page] == true
                     val showZh = when (sub) {
                         FamSub.BOTH -> true
@@ -1030,13 +1026,11 @@ private fun FamPlayerScreen(
                                 if (page == current) Accent.copy(alpha = 0.45f) else Line,
                                 RoundedCornerShape(20.dp)
                             )
+                            // 盲听时整张卡点一下就能偷看字幕，不用对准文字
+                            .clickable(enabled = !showEn) { revealed[page] = true }
                             .padding(horizontal = 18.dp, vertical = 18.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("第 ${page + 1} / ${lines.size} 句", fontSize = 11.sp, color = Dim2)
-                            Spacer(Modifier.weight(1f))
-                            if (done) Text("已听", fontSize = 10.5.sp, color = Accent2)
-                        }
+                        Text("第 ${page + 1} / ${lines.size} 句", fontSize = 11.sp, color = Dim2)
                         Spacer(Modifier.weight(1f))
                         if (showEn) {
                             ClickableText(
@@ -1108,6 +1102,7 @@ private fun FamPlayerScreen(
                             PillBtn("↻ 再听", primary = false) {
                                 waiting = false
                                 LoopBus.loopDone = 0
+                                LoopBus.holdUntil = 0
                                 controller?.seekTo(lines.getOrNull(current)?.s ?: 0L)
                                 controller?.play()
                             }
