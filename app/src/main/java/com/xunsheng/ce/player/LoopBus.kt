@@ -56,11 +56,13 @@ object LoopBus {
     var famAct: Int = 0
 
     /**
-     * 精听事件：0 = 逐句过关播满遍数已暂停（等用户点「再听一遍 / 下一句」）；
-     * 1 = 整幕连播播完。
+     * 精听事件：(类型, 句子下标)
+     *  0 = 逐句过关播满遍数已暂停（等用户点「再听一遍 / 下一句」）
+     *  1 = 整幕连播播完（下标 -1）
+     *  2 = 这一句完整播完了一遍（界面据此标「已听」）
      */
     @Volatile
-    var onFamEvent: ((Int) -> Unit)? = null
+    var onFamEvent: ((Int, Int) -> Unit)? = null
 
     /** 服务里当前已装载的课，避免切 tab 回来时重新装载、把播放位置清掉 */
     @Volatile

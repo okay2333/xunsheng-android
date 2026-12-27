@@ -1,8 +1,10 @@
 package com.xunsheng.ce.ui
 
+import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -57,7 +60,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,8 +72,8 @@ import com.xunsheng.ce.data.Cover
 import com.xunsheng.ce.data.DataRepository
 import com.xunsheng.ce.data.Ecdict
 import com.xunsheng.ce.data.FamAct
-import com.xunsheng.ce.data.FamDownloads
 import com.xunsheng.ce.data.FamDlState
+import com.xunsheng.ce.data.FamDownloads
 import com.xunsheng.ce.data.FamEpisode
 import com.xunsheng.ce.data.FamLib
 import com.xunsheng.ce.data.FamProgress
@@ -89,16 +91,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.max
 
-/* ---------------- 精听：走遍美国 ---------------- */
+/* ================= 精听：资源库 → 教材 → 播放页 ================= */
 
 object FamUiState {
-    /** 当前打开的集 / 幕（-1 表示在精听首页）。切 tab 回来仍然停在播放页 */
-    var openEp: Int = -1
-    var openActIdx: Int = 0
+    /** 0 = 资源库  1 = 剧集列表  2 = 精听播放页 */
+    var screen by mutableIntStateOf(0)
+    var openEp by mutableIntStateOf(-1)
+    var openActIdx by mutableIntStateOf(0)
 }
 
 enum class FamMode(val label: String, val code: Int) {
-    ALL("整幕连播", LoopBus.FAM_ALL),
+    ALL("连播", LoopBus.FAM_ALL),
     LOOP("单句循环", LoopBus.FAM_LOOP),
     STEP("逐句过关", LoopBus.FAM_STEP)
 }
@@ -113,140 +116,290 @@ fun FamScreen(holder: PlayerHolder, store: StatsStore, speaker: Speaker) {
     val ctx = LocalContext.current
     val lib = remember { FamRepo.lib(ctx) }
     var ver by remember { mutableIntStateOf(0) }
-    val openEp = FamUiState.openEp
-    val openAct = FamUiState.openActIdx
+    val bump: () -> Unit = { ver++ }
+    val scr = FamUiState.screen
 
-    if (openEp < 0) {
-        FamListScreen(
-            lib = lib, ver = ver, onChanged = { ver++ },
+    // 系统返回键：播放页 → 剧集列表 → 资源库，逐层退，退出时才交给系统
+    BackHandler(enabled = scr > 0) {
+        if (scr == 2) {
+            holder.controller?.pause()
+            LoopBus.mode = LoopBus.OFF
+        }
+        FamUiState.screen = scr - 1
+    }
+
+    when (scr) {
+        0 -> FamLibraryScreen(
+            lib = lib, ver = ver,
+            onOpenBook = { FamUiState.screen = 1 }
+        )
+        1 -> FamEpisodeScreen(
+            lib = lib, ver = ver, onChanged = bump,
+            onBack = { FamUiState.screen = 0 },
             onOpen = { epId, actIdx ->
                 FamUiState.openEp = epId
                 FamUiState.openActIdx = actIdx
+                FamUiState.screen = 2
             }
         )
-    } else {
-        val ep = lib.episodes.firstOrNull { it.id == openEp }
-        if (ep == null) {
-            FamUiState.openEp = -1
-        } else {
-            FamPlayerScreen(
-                ep = ep,
-                actIdx = openAct.coerceIn(0, max(0, ep.acts.size - 1)),
-                holder = holder, store = store, speaker = speaker,
-                onBack = { FamUiState.openEp = -1 }
+        else -> {
+            val ep = lib.episodes.firstOrNull { it.id == FamUiState.openEp }
+            if (ep == null || ep.acts.isEmpty()) {
+                FamUiState.screen = 1
+            } else {
+                FamPlayerScreen(
+                    ep = ep,
+                    actIdx = FamUiState.openActIdx.coerceIn(0, ep.acts.size - 1),
+                    holder = holder, store = store, speaker = speaker,
+                    onBack = { FamUiState.screen = 1 },
+                    onSwitchAct = { i -> FamUiState.openActIdx = i }
+                )
+            }
+        }
+    }
+}
+
+/* ================= 一、资源库 ================= */
+
+@Composable
+private fun FamLibraryScreen(
+    lib: FamLib,
+    ver: Int,
+    onOpenBook: () -> Unit
+) {
+    val ctx = LocalContext.current
+    LaunchedEffect(Unit) { FamDownloads.sync(ctx, lib) }
+
+    val totalActs = remember(lib) { lib.episodes.sumOf { it.acts.size } }
+    val totalLines = remember(lib) { FamProgress.totalLines(lib) }
+    val doneLines = remember(ver) { FamProgress.totalDone(ctx, lib) }
+    val doneActs = lib.episodes.sumOf { e ->
+        e.acts.count { a ->
+            FamDownloads.states[a.f]?.status == FamDownloads.DONE || FamRepo.isDone(ctx, a.f)
+        }
+    }
+    val last = FamProgress.last(ctx)
+    val hasLast = last != null && lib.episodes.any { it.id == last.first }
+
+    LazyColumn(
+        Modifier.fillMaxSize().background(Bg),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 26.dp)
+    ) {
+        item {
+            Text("精听", fontSize = 23.sp, fontWeight = FontWeight.Bold, color = Ink)
+            Text("挑一段材料，一句一句抠到听懂",
+                fontSize = 11.5.sp, color = Dim, modifier = Modifier.padding(top = 4.dp))
+        }
+
+        if (hasLast) {
+            val l = last!!
+            val ep = lib.episodes.first { it.id == l.first }
+            val act = ep.acts.getOrNull(l.second.coerceIn(0, max(0, ep.acts.size - 1))) ?: ep.acts.first()
+            item {
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Accent)
+                        .clickable {
+                            FamUiState.openEp = ep.id
+                            FamUiState.openActIdx = ep.acts.indexOf(act)
+                            FamUiState.screen = 2
+                        }
+                        .padding(horizontal = 15.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("继续上次", fontSize = 10.5.sp, color = Color.White.copy(alpha = 0.82f))
+                        Text(
+                            "EP ${p2(ep.id)} · Act ${FamRepo.roman(act.act)} · 第 ${l.third + 1} 句",
+                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                            modifier = Modifier.padding(top = 3.dp)
+                        )
+                        Text(ep.en, fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp))
+                    }
+                    Box(
+                        Modifier.size(38.dp).clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) { Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(22.dp)) }
+                }
+            }
+        }
+
+        item {
+            Spacer(Modifier.height(20.dp))
+            SectionLabel("教材")
+            Spacer(Modifier.height(8.dp))
+            BookCard(
+                title = "走遍美国",
+                subtitle = "Family Album U.S.A.",
+                meta = "26 集 · $totalActs 幕 · 约 6 小时",
+                letter = "FA",
+                progressText = "已精听 $doneLines / $totalLines 句 · 离线 $doneActs / $totalActs 幕",
+                pct = if (totalLines > 0) doneLines.toFloat() / totalLines else 0f,
+                onClick = onOpenBook
+            )
+        }
+
+        item {
+            Spacer(Modifier.height(18.dp))
+            SectionLabel("更多资源")
+            Spacer(Modifier.height(8.dp))
+            ComingCard("导入本地音频", "自己的 MP3 + 字幕文件，直接变成精听材料", "计划中")
+            Spacer(Modifier.height(8.dp))
+            ComingCard("新概念课文精听", "用已下载的四册课文音频做逐句精听", "计划中")
+        }
+
+        item {
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "精听的规范做法：先盲听一遍抓大意 → 逐句反复听到每个词都清楚 → 看原文核对 → 生词点一下就查 → 过关后再整幕连播。",
+                fontSize = 10.5.sp, color = Dim2, lineHeight = 16.sp
             )
         }
     }
 }
 
-/* ================= 精听首页：剧集列表 ================= */
+@Composable
+private fun BookCard(
+    title: String,
+    subtitle: String,
+    meta: String,
+    letter: String,
+    progressText: String,
+    pct: Float,
+    onClick: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Bg2)
+            .border(1.dp, Line, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(48.dp).clip(RoundedCornerShape(13.dp)).background(Accent),
+                contentAlignment = Alignment.Center
+            ) { Text(letter, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White) }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                Text(subtitle, fontSize = 11.sp, color = Dim, modifier = Modifier.padding(top = 2.dp))
+                Text(meta, fontSize = 10.5.sp, color = Dim2, modifier = Modifier.padding(top = 2.dp))
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Dim2)
+        }
+        Spacer(Modifier.height(11.dp))
+        Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(Line)) {
+            Box(
+                Modifier.fillMaxWidth(pct.coerceIn(0f, 1f)).height(4.dp)
+                    .clip(RoundedCornerShape(50)).background(Accent)
+            )
+        }
+        Text(progressText, fontSize = 10.5.sp, color = Dim2, modifier = Modifier.padding(top = 6.dp))
+    }
+}
 
 @Composable
-private fun FamListScreen(
+private fun ComingCard(title: String, desc: String, tag: String) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Bg2)
+            .border(1.dp, Line, RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = Body)
+            Text(desc, fontSize = 10.5.sp, color = Dim2, modifier = Modifier.padding(top = 3.dp))
+        }
+        Text(
+            tag, fontSize = 10.sp, color = Dim2,
+            modifier = Modifier.clip(RoundedCornerShape(50)).background(Bg3)
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(text, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Dim2)
+}
+
+/* ================= 二、剧集列表 ================= */
+
+@Composable
+private fun FamEpisodeScreen(
     lib: FamLib,
     ver: Int,
     onChanged: () -> Unit,
+    onBack: () -> Unit,
     onOpen: (Int, Int) -> Unit
 ) {
     val ctx = LocalContext.current
+    LaunchedEffect(Unit) { FamDownloads.sync(ctx, lib) }
     val episodes = lib.episodes
     val totalActs = remember(lib) { episodes.sumOf { it.acts.size } }
-
-    LaunchedEffect(Unit) { FamDownloads.sync(ctx, lib) }
-
-    val doneActs = episodes.sumOf { ep ->
-        ep.acts.count { a ->
+    val doneActs = episodes.sumOf { e ->
+        e.acts.count { a ->
             FamDownloads.states[a.f]?.status == FamDownloads.DONE || FamRepo.isDone(ctx, a.f)
         }
     }
-    val last = FamProgress.last(ctx)
-    val lastEp = last?.let { l -> episodes.firstOrNull { it.id == l.first } }
-    val totalLines = remember(lib) { FamProgress.totalLines(lib) }
-    val totalDone = remember(ver) { FamProgress.totalDone(ctx, lib) }
+    val allRun = FamDownloads.allRunning
 
-    LazyColumn(
-        Modifier.fillMaxSize().background(Bg),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 26.dp)
-    ) {
-        /* 头部 */
+    LazyColumn(Modifier.fillMaxSize().background(Bg), contentPadding = PaddingValues(bottom = 26.dp)) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("精听", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
-                    Text("走遍美国 Family Album U.S.A. · 26 集 ${totalActs} 幕 · 约 6 小时",
-                        fontSize = 11.5.sp, color = Dim, modifier = Modifier.padding(top = 3.dp))
-                }
-            }
-            Text("盲听 → 单句循环 → 看原文 → 逐句过关；点句中单词可查释义",
-                fontSize = 11.sp, color = Dim2, modifier = Modifier.padding(top = 8.dp))
-        }
-
-        /* 继续上次 */
-        if (last != null && lastEp != null) {
-            val li = last.second.coerceIn(0, max(0, lastEp.acts.size - 1))
-            val act = lastEp.acts.getOrNull(li)
-            if (act != null) {
-                item {
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Accent)
-                            .clickable { onOpen(lastEp.id, li) }
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("继续上次", fontSize = 10.5.sp, color = Color.White.copy(alpha = 0.8f))
-                            Text(
-                                "EP ${"%02d".format(lastEp.id)} · Act ${FamRepo.roman(act.act)} · 第 ${last.third + 1} 句",
-                                fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
-                                modifier = Modifier.padding(top = 3.dp)
-                            )
-                            Text(lastEp.en + " " + lastEp.zh, fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.82f), modifier = Modifier.padding(top = 2.dp))
-                        }
-                        Text("▶", fontSize = 18.sp, color = Color.White)
-                    }
-                }
-            }
-        }
-
-        /* 离线包概况 + 全部下载 */
-        item {
-            Spacer(Modifier.height(12.dp))
             Row(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Bg2)
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).clickable { onBack() },
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Ink) }
+                Column(Modifier.weight(1f)) {
+                    Text("走遍美国", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Text("Family Album U.S.A. · 26 集 $totalActs 幕",
+                        fontSize = 11.sp, color = Dim, modifier = Modifier.padding(top = 2.dp))
+                }
+            }
+        }
+
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(Bg2)
                     .border(1.dp, Line, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                    .padding(horizontal = 13.dp, vertical = 11.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
                     Text("离线音频  $doneActs / $totalActs 幕", fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold, color = Ink)
-                    Text("已精听 $totalDone / $totalLines 句 · 下载后可离线精听，支持暂停 / 续传",
+                    Text("下载后可离线精听 · 支持暂停与断点续传",
                         fontSize = 10.5.sp, color = Dim2, modifier = Modifier.padding(top = 3.dp))
                 }
-                val allRun = FamDownloads.allRunning
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (allRun) AccentSoft else Bg3,
-                    modifier = Modifier.clickable { FamDownloads.toggleAll(ctx, lib) }
-                ) {
-                    Text(
-                        if (allRun) "暂停全部" else "全部下载",
-                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Accent,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                    )
-                }
+                Text(
+                    if (allRun) "暂停全部" else "全部下载",
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Accent,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                        .background(if (allRun) AccentSoft else Bg3)
+                        .clickable { FamDownloads.toggleAll(ctx, lib); onChanged() }
+                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                )
             }
         }
 
-        /* 剧集列表 */
         items(episodes, key = { it.id }) { ep ->
-            EpisodeCard(lib = lib, ep = ep, ver = ver, onChanged = onChanged, onOpen = onOpen)
+            Box(Modifier.padding(horizontal = 14.dp)) {
+                EpisodeCard(lib = lib, ep = ep, onOpen = onOpen)
+            }
         }
     }
 }
@@ -255,20 +408,18 @@ private fun FamListScreen(
 private fun EpisodeCard(
     lib: FamLib,
     ep: FamEpisode,
-    ver: Int,
-    onChanged: () -> Unit,
     onOpen: (Int, Int) -> Unit
 ) {
     val ctx = LocalContext.current
     val states = FamDownloads.states
+    val n = ep.acts.size.coerceAtLeast(1)
     val sts = ep.acts.map { a ->
         states[a.f] ?: FamDlState(if (FamRepo.isDone(ctx, a.f)) FamDownloads.DONE else FamDownloads.IDLE)
     }
-    val n = ep.acts.size.coerceAtLeast(1)
     val doneN = sts.count { it.status == FamDownloads.DONE }
     val running = sts.any { it.status == FamDownloads.RUNNING }
     val anyErr = sts.any { it.status == FamDownloads.ERROR }
-    val anyPaused = sts.any { it.status == FamDownloads.PAUSED }
+    val allRun = FamDownloads.allRunning
     val pct = (sts.sumOf { s ->
         when (s.status) {
             FamDownloads.DONE -> 1.0
@@ -276,16 +427,12 @@ private fun EpisodeCard(
             else -> 0.0
         }
     } / n * 100).toInt()
-    val allRun = FamDownloads.allRunning
 
-    // 这一集已精听句数
-    val (doneLines, allLines) = remember(ver, ep.id) {
-        var d = 0; var t = 0
-        ep.acts.forEach { a ->
-            t += a.lines.size
-            d += FamProgress.doneCount(ctx, ep.id, a.act, a.lines.size)
-        }
-        d to t
+    var doneAll = 0
+    var linesAll = 0
+    ep.acts.forEach { a ->
+        linesAll += a.lines.size
+        doneAll += FamProgress.doneCount(ctx, ep.id, a.act, a.lines.size)
     }
 
     Column(
@@ -296,21 +443,22 @@ private fun EpisodeCard(
             .padding(horizontal = 13.dp, vertical = 12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("EP ${"%02d".format(ep.id)}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Accent)
+            Text("EP ${p2(ep.id)}", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Accent)
             Spacer(Modifier.width(8.dp))
             Text(ep.en, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Ink,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
         Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(ep.zh, fontSize = 11.5.sp, color = Dim)
-            Spacer(Modifier.weight(1f))
-            Text("已精听 $doneLines/$allLines 句", fontSize = 10.5.sp, color = Dim2)
+            Text(ep.zh, fontSize = 11.5.sp, color = Dim, modifier = Modifier.weight(1f))
+            Text("已精听 $doneAll / $linesAll 句", fontSize = 10.5.sp, color = Dim2)
         }
 
-        /* 三幕 */
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
             ep.acts.forEachIndexed { i, a ->
-                val dn = remember(ver, ep.id, i) { FamProgress.doneCount(ctx, ep.id, a.act, a.lines.size) }
+                val dn = FamProgress.doneCount(ctx, ep.id, a.act, a.lines.size)
                 val has = dn > 0
                 Column(
                     Modifier.weight(1f)
@@ -321,10 +469,10 @@ private fun EpisodeCard(
                         .padding(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Act ${FamRepo.roman(a.act)}", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
-                            color = if (has) Accent else Ink)
+                        Text("Act ${FamRepo.roman(a.act)}", fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold, color = if (has) Accent else Ink)
                         Spacer(Modifier.weight(1f))
-                        Text("${fmtTime(a.dur)}", fontSize = 9.5.sp, color = Dim2)
+                        Text(fmtTime(a.dur), fontSize = 9.5.sp, color = Dim2)
                     }
                     Text("$dn / ${a.lines.size} 句", fontSize = 10.5.sp,
                         color = if (has) Accent else Dim, modifier = Modifier.padding(top = 2.dp))
@@ -332,45 +480,33 @@ private fun EpisodeCard(
             }
         }
 
-        /* 下载控制 */
-        Row(Modifier.fillMaxWidth().padding(top = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-            val label = when {
-                allRun -> if (doneN == n) "已离线 ✓" else "排队下载中…"
-                running -> "下载中 $doneN/$n · $pct%"
-                doneN == n -> "本集已离线 ✓"
-                anyErr && !running -> "下载失败，点此重试"
-                anyPaused || doneN > 0 -> "继续下载 $doneN/$n"
-                else -> "下载本集（${n} 幕）"
-            }
-            val color = when {
-                doneN == n -> Accent2
-                anyErr && !running -> Danger
-                else -> Accent
-            }
-            Row(
-                Modifier.weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (doneN == n) Accent2Soft else Bg3)
-                    .clickable(enabled = !allRun || doneN == n) {
-                        if (doneN == n) return@clickable
-                        FamDownloads.toggleEpisode(ctx, lib, ep)
-                        onChanged()
-                    }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(if (running) "⏸ " else "⬇ ", fontSize = 11.sp, color = color)
-                Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = color)
-            }
-            if (running) {
-                Spacer(Modifier.width(8.dp))
-                Text("$pct%", fontSize = 11.sp, color = Dim)
-            }
+        val label = when {
+            doneN == n -> "本集已离线"
+            allRun -> "排队下载中…"
+            running -> "下载中 $pct%"
+            anyErr -> "下载失败，点此重试"
+            doneN > 0 -> "继续下载 $doneN / $n"
+            else -> "下载本集"
         }
+        val color = when {
+            doneN == n -> Accent2
+            anyErr && !running -> Danger
+            else -> Accent
+        }
+        Text(
+            label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = color,
+            modifier = Modifier.padding(top = 9.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(if (doneN == n) Accent2Soft else Bg3)
+                .clickable(enabled = doneN != n && !allRun) {
+                    FamDownloads.toggleEpisode(ctx, lib, ep)
+                }
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        )
     }
 }
 
-/* ================= 精听播放页 ================= */
+/* ================= 三、精听播放页 ================= */
 
 @Composable
 private fun FamPlayerScreen(
@@ -379,7 +515,8 @@ private fun FamPlayerScreen(
     holder: PlayerHolder,
     store: StatsStore,
     speaker: Speaker,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onSwitchAct: (Int) -> Unit
 ) {
     val ctx = LocalContext.current
     val act: FamAct = ep.acts[actIdx]
@@ -388,14 +525,22 @@ private fun FamPlayerScreen(
     val setPrefs = remember { ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
 
     var mode by remember {
-        mutableStateOf(runCatching { FamMode.valueOf(setPrefs.getString("fam_mode", "STEP") ?: "STEP") }
-            .getOrDefault(FamMode.STEP))
+        mutableStateOf(
+            runCatching { FamMode.valueOf(setPrefs.getString("fam_mode", "STEP") ?: "STEP") }
+                .getOrDefault(FamMode.STEP)
+        )
     }
-    var target by remember { mutableIntStateOf(setPrefs.getInt("fam_target", 3).let { if (it in FAM_TARGETS) it else 3 }) }
-    var speed by remember { mutableStateOf(setPrefs.getFloat("fam_speed", 1f).let { if (it in FAM_SPEEDS) it else 1f }) }
+    var target by remember {
+        mutableIntStateOf(setPrefs.getInt("fam_target", 3).let { if (it in FAM_TARGETS) it else 3 })
+    }
+    var speed by remember {
+        mutableStateOf(setPrefs.getFloat("fam_speed", 1f).let { if (it in FAM_SPEEDS) it else 1f })
+    }
     var sub by remember {
-        mutableStateOf(runCatching { FamSub.valueOf(setPrefs.getString("fam_sub", "BLIND") ?: "BLIND") }
-            .getOrDefault(FamSub.BLIND))
+        mutableStateOf(
+            runCatching { FamSub.valueOf(setPrefs.getString("fam_sub", "BLIND") ?: "BLIND") }
+                .getOrDefault(FamSub.BLIND)
+        )
     }
     var current by remember(act.f) {
         mutableIntStateOf(FamProgress.pos(ctx, ep.id, act.act).coerceIn(0, max(0, lines.lastIndex)))
@@ -409,17 +554,21 @@ private fun FamPlayerScreen(
     var errMsg by remember { mutableStateOf<String?>(null) }
     var doneVer by remember { mutableIntStateOf(0) }
     var popupWord by remember { mutableStateOf<String?>(null) }
-    // 盲听档下，被点开过的句子
     val revealed = remember(act.f, sub) { mutableStateMapOf<Int, Boolean>() }
     val revealZh = remember(act.f, sub) { mutableStateMapOf<Int, Boolean>() }
-
     val bits = remember(doneVer, act.f) { FamProgress.bits(ctx, ep.id, act.act, lines.size) }
     val doneCount = bits.count { it }
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = max(0, current - 1)
-    )
 
-    /* 装载音频：同一幕切 tab 回来不重载（播放不中断） */
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = max(0, current - 1))
+
+    /* 屏幕常亮：手放桌上跟读时不想屏幕灭 */
+    DisposableEffect(Unit) {
+        val win = (ctx as? Activity)?.window
+        win?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { win?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+    }
+
+    /* 装载音频：同一幕切 tab 回来不重载，播放不中断 */
     LaunchedEffect(controller, ep.id, actIdx) {
         val c = controller ?: return@LaunchedEffect
         if (lines.isEmpty()) return@LaunchedEffect
@@ -440,19 +589,18 @@ private fun FamPlayerScreen(
         finished = false
         if (sameLoaded) {
             runCatching { c.playbackParameters = PlaybackParameters(speed) }
-            posSec = c.currentPosition / 1000.0
+            posSec = (c.currentPosition / 1000.0).coerceAtLeast(0.0)
             if (c.duration > 0) durSec = c.duration / 1000.0
             return@LaunchedEffect
         }
-        // 有本地离线文件就播本地，否则先播远端镜像（同时在后台缓存到本地）
         val local = if (FamRepo.isDone(ctx, act.f)) FamRepo.file(ctx, act.f) else null
         val remote = FamRepo.urls(act.f).first()
         LoopBus.remoteUrl = remote
         LoopBus.remoteUrlAlt = null
         val meta = MediaMetadata.Builder()
-            .setTitle("EP ${"%02d".format(ep.id)} · Act ${FamRepo.roman(act.act)}  ${ep.en}")
+            .setTitle("EP ${p2(ep.id)} · Act ${FamRepo.roman(act.act)}  ${ep.en}")
             .setArtist("循声 · 走遍美国")
-            .setAlbumTitle("走遍美国 Family Album U.S.A. · ${ep.zh}")
+            .setAlbumTitle("走遍美国 · ${ep.zh}")
             .setArtworkUri(Cover.uri(ctx))
             .build()
         c.setMediaItem(
@@ -463,14 +611,15 @@ private fun FamPlayerScreen(
         )
         c.prepare()
         c.playbackParameters = PlaybackParameters(speed)
-        c.playWhenReady = false
-        posSec = lines.getOrNull(current)?.s?.div(1000.0) ?: 0.0
-        runCatching { c.seekTo(lines.getOrNull(current)?.s ?: 0L) }
-        // 后台缓存本幕音频，下次进就播本地
+        val startMs = lines.getOrNull(current)?.s ?: 0L
+        posSec = startMs / 1000.0
+        runCatching { c.seekTo(startMs) }
+        // 点进来就是想听：直接从这一句开始
+        c.play()
         FamDownloads.autoCache(ctx, act.f)
     }
 
-    /* 播放器监听 & 服务事件 */
+    /* 播放器监听 + 服务事件 */
     DisposableEffect(controller) {
         val c = controller ?: return@DisposableEffect onDispose { }
         val l = object : Player.Listener {
@@ -490,15 +639,19 @@ private fun FamPlayerScreen(
             }
         }
         c.addListener(l)
-        LoopBus.onFamEvent = { ev ->
-            val idx = LoopBus.anchor.coerceIn(0, max(0, lines.lastIndex))
-            if (ev == 0) {
-                waiting = true
-                current = idx
-                FamProgress.markDone(ctx, ep.id, act.act, idx, lines.size)
-                doneVer++
-            } else if (ev == 1) {
-                finished = true
+        LoopBus.onFamEvent = { ev, idx ->
+            when (ev) {
+                0 -> {                 // 过关播满遍数，暂停等操作
+                    waiting = true
+                    if (idx >= 0) current = idx
+                }
+                1 -> finished = true  // 整幕播完
+                2 -> {                // 一句完整播完 → 自动记「已听」
+                    if (idx >= 0) {
+                        FamProgress.markDone(ctx, ep.id, act.act, idx, lines.size)
+                        doneVer++
+                    }
+                }
             }
         }
         LoopBus.onError = { msg -> errMsg = msg }
@@ -509,17 +662,18 @@ private fun FamPlayerScreen(
         }
     }
 
-    /* 计时 / 当前句高亮 */
-    LaunchedEffect(controller, ep.id, actIdx, mode) {
+    /* 计时 / 当前句跟随 */
+    LaunchedEffect(controller, ep.id, actIdx) {
         val c: MediaController = controller ?: return@LaunchedEffect
         while (true) {
             delay(200)
+            val pos = c.currentPosition / 1000.0
+            if (c.currentPosition >= 0) posSec = pos
+            if (c.duration > 0) durSec = c.duration / 1000.0
             if (c.isPlaying) {
-                val pos = c.currentPosition / 1000.0
-                posSec = pos
-                if (c.duration > 0) durSec = c.duration / 1000.0
                 val i = if (mode == FamMode.ALL) {
-                    lines.indexOfLast { it.s <= (pos * 1000).toLong() + 60 }.coerceIn(0, max(0, lines.lastIndex))
+                    lines.indexOfLast { it.s <= (pos * 1000).toLong() + 60 }
+                        .coerceIn(0, max(0, lines.lastIndex))
                 } else {
                     LoopBus.anchor.coerceIn(0, max(0, lines.lastIndex))
                 }
@@ -528,11 +682,12 @@ private fun FamPlayerScreen(
         }
     }
 
-    /* 当前句变了：记进度、滚动到可见第一位 */
+    /* 当前句变了：存进度；用户没在滑时跟到可见区 */
     LaunchedEffect(current) {
-        if (lines.isNotEmpty()) {
-            FamProgress.setPos(ctx, ep.id, act.act, current)
-            FamProgress.setLast(ctx, ep.id, actIdx, current)
+        if (lines.isEmpty()) return@LaunchedEffect
+        FamProgress.setPos(ctx, ep.id, act.act, current)
+        FamProgress.setLast(ctx, ep.id, actIdx, current)
+        if (!listState.isScrollInProgress) {
             runCatching { listState.animateScrollToItem(max(0, current - 1)) }
         }
     }
@@ -557,9 +712,9 @@ private fun FamPlayerScreen(
         LoopBus.loopDone = 0
         waiting = false
         finished = false
-        if (m != FamMode.ALL && controller?.isPlaying == true) {
-            controller?.seekTo(lines.getOrNull(current)?.s ?: 0L)
-        }
+        val c = controller ?: return
+        c.seekTo(lines.getOrNull(current)?.s ?: 0L)
+        c.play()
     }
 
     fun togglePlay() {
@@ -579,62 +734,94 @@ private fun FamPlayerScreen(
         c.play()
     }
 
+    fun goNext() {
+        if (current < lines.lastIndex) {
+            jumpTo(current + 1)
+        } else if (actIdx + 1 < ep.acts.size) {
+            onSwitchAct(actIdx + 1)
+        } else {
+            jumpTo(0)
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(Bg)) {
 
             /* ---------- 顶栏 ---------- */
             Row(
-                Modifier.fillMaxWidth().padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 10.dp, top = 6.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    Modifier.size(38.dp).clip(RoundedCornerShape(50)).clickable {
+                    Modifier.size(40.dp).clip(CircleShape).clickable {
                         controller?.pause()
                         LoopBus.mode = LoopBus.OFF
                         onBack()
                     },
                     contentAlignment = Alignment.Center
-                ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Ink) }
+                ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Ink) }
 
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "EP ${"%02d".format(ep.id)} · Act ${FamRepo.roman(act.act)} · ${ep.en}",
-                        fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Ink,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        "${ep.zh} · 第 ${current + 1}/${lines.size} 句 · 已精听 $doneCount/${lines.size} 句",
-                        fontSize = 11.sp, color = Dim, modifier = Modifier.padding(top = 2.dp),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                }
-                // 本幕缓存状态
-                val dl = FamDownloads.states[act.f]
-                val dlLabel = when {
-                    FamRepo.isDone(ctx, act.f) -> "离线 ✓"
-                    dl?.status == FamDownloads.RUNNING && dl.total > 0 ->
-                        "缓存 ${(dl.got * 100 / dl.total).toInt()}%"
-                    dl?.status == FamDownloads.RUNNING -> "缓存中…"
-                    dl?.status == FamDownloads.ERROR -> "重试缓存"
-                    else -> "缓存"
-                }
-                Text(
-                    dlLabel, fontSize = 10.5.sp, color = if (FamRepo.isDone(ctx, act.f)) Accent2 else Accent,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Bg3)
-                        .clickable {
-                            if (!FamRepo.isDone(ctx, act.f)) FamDownloads.autoCache(ctx, act.f)
+                Column(
+                    Modifier.weight(1f).clickable {
+                        // 点标题切幕：I → II → III
+                        if (ep.acts.size > 1) onSwitchAct((actIdx + 1) % ep.acts.size)
+                    }
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "EP ${p2(ep.id)} · Act ${FamRepo.roman(act.act)}",
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Accent
+                        )
+                        if (ep.acts.size > 1) {
+                            Text("切幕 ⇄", fontSize = 10.sp, color = Dim2,
+                                modifier = Modifier.padding(start = 6.dp))
                         }
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                    }
+                    Text(
+                        ep.en, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 1.dp)
+                    )
+                }
+
+                // 字幕档位：右上角一枚，点一下切换
+                Text(
+                    sub.label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Accent,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(AccentSoft)
+                        .clickable {
+                            sub = FamSub.entries[(sub.ordinal + 1) % FamSub.entries.size]
+                            setPrefs.edit().putString("fam_sub", sub.name).apply()
+                            revealed.clear(); revealZh.clear()
+                        }
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
                 )
+            }
+
+            /* ---------- 进度概览 ---------- */
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("第 ${current + 1} / ${lines.size} 句",
+                    fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Body)
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(50)).background(Line)) {
+                    Box(
+                        Modifier.fillMaxWidth(
+                            if (lines.isNotEmpty()) (current + 1).toFloat() / lines.size else 0f
+                        ).height(3.dp).clip(RoundedCornerShape(50))
+                            .background(Accent.copy(alpha = 0.55f))
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Text("已听 $doneCount", fontSize = 11.sp, color = Accent2)
             }
 
             /* ---------- 播放失败 ---------- */
             errMsg?.let { msg ->
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFFFFF1F0))
+                        .clip(RoundedCornerShape(10.dp)).background(Color(0xFFFFF1F0))
                         .clickable {
                             errMsg = null
                             val c = controller ?: return@clickable
@@ -655,38 +842,11 @@ private fun FamPlayerScreen(
                 }
             }
 
-            /* ---------- 字幕档位 ---------- */
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FamSub.entries.forEach { s ->
-                    val on = s == sub
-                    Text(
-                        s.label, fontSize = 12.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (on) Color.White else Body,
-                        modifier = Modifier.clip(RoundedCornerShape(50))
-                            .background(if (on) Accent else Bg3)
-                            .clickable {
-                                sub = s
-                                setPrefs.edit().putString("fam_sub", s.name).apply()
-                                revealed.clear(); revealZh.clear()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                if (sub == FamSub.BLIND) {
-                    Text("点句子显示原文", fontSize = 10.5.sp, color = Dim2)
-                }
-            }
-
             /* ---------- 句子列表 ---------- */
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp),
-                contentPadding = PaddingValues(top = 2.dp, bottom = 18.dp)
+                contentPadding = PaddingValues(vertical = 4.dp)
             ) {
                 itemsIndexed(lines) { i, line ->
                     val active = i == current
@@ -695,136 +855,145 @@ private fun FamPlayerScreen(
                     val showZh = when (sub) {
                         FamSub.BOTH -> true
                         FamSub.EN -> revealZh[i] == true
-                        FamSub.BLIND -> revealed[i] == true
+                        FamSub.BLIND -> revealed[i] == true && line.zh.isNotEmpty()
                     }
-                    Column(
-                        Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (active) AccentSoft else Color.Transparent)
-                            .clickable {
-                                if (sub == FamSub.BLIND && revealed[i] != true) {
-                                    revealed[i] = true
-                                } else {
-                                    jumpTo(i)
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (active) Bg2 else Color.Transparent)
+                            .border(
+                                if (active) 1.5.dp else 0.dp,
+                                if (active) Accent.copy(alpha = 0.45f) else Color.Transparent,
+                                RoundedCornerShape(14.dp)
+                            )
+                            .clickable { jumpTo(i) }
+                            .padding(horizontal = 10.dp, vertical = 10.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.Top) {
-                            Text("${i + 1}", fontSize = 10.5.sp, color = Dim2,
-                                modifier = Modifier.padding(top = 4.dp, end = 8.dp).width(22.dp))
-                            Box(Modifier.weight(1f)) {
-                                if (showEn) {
-                                    ClickableText(
-                                        text = AnnotatedString(line.en),
-                                        style = TextStyle(
-                                            fontSize = 15.5.sp,
-                                            lineHeight = 22.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (active) Ink else Body
-                                        ),
-                                        onClick = { off ->
-                                            wordAt(line.en, off)?.let { w -> popupWord = w }
-                                        }
-                                    )
-                                } else {
-                                    Box(
-                                        Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable { revealed[i] = true }
-                                            .then(
-                                                if (Build.VERSION.SDK_INT >= 31) Modifier.blur(11.dp)
-                                                else Modifier.alpha(0.10f)
-                                            )
-                                    ) {
-                                        Text(
-                                            line.en,
-                                            fontSize = 15.5.sp,
-                                            lineHeight = 22.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (active) Ink else Body
-                                        )
-                                    }
-                                }
-                            }
-                            // 已听懂勾选
-                            Box(
-                                Modifier.padding(start = 6.dp).size(24.dp).clip(CircleShape)
-                                    .background(if (done) Accent2 else Bg3)
-                                    .clickable {
-                                        FamProgress.toggle(ctx, ep.id, act.act, i, lines.size)
-                                        doneVer++
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(if (done) "✓" else "", fontSize = 12.sp, color = Color.White,
-                                    fontWeight = FontWeight.Bold)
+                        // 左边：句序 + 已听小点
+                        Column(
+                            Modifier.width(26.dp).padding(top = 3.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            val sn = if (i + 1 < 10) "0${i + 1}" else "${i + 1}"
+                            Text(
+                                sn, fontSize = 9.5.sp,
+                                color = if (active) Accent else Dim2,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                            )
+                            if (done) {
+                                Box(
+                                    Modifier.padding(top = 4.dp).size(5.dp).clip(CircleShape)
+                                        .background(Accent2)
+                                )
                             }
                         }
-                        if (showZh && line.zh.isNotEmpty()) {
-                            Text(
-                                line.zh,
-                                fontSize = 12.5.sp,
-                                color = if (active) Accent else Dim,
-                                modifier = Modifier.padding(start = 30.dp, top = 3.dp)
-                            )
-                        } else if (sub == FamSub.EN && !showZh) {
-                            Text(
-                                "译",
-                                fontSize = 10.5.sp, color = Dim2,
-                                modifier = Modifier.padding(start = 30.dp, top = 4.dp)
-                                    .clip(RoundedCornerShape(50)).background(Bg3)
-                                    .clickable { revealZh[i] = true }
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
+                        Spacer(Modifier.width(6.dp))
+
+                        Column(Modifier.weight(1f)) {
+                            if (showEn) {
+                                ClickableText(
+                                    text = AnnotatedString(line.en),
+                                    style = TextStyle(
+                                        fontSize = 15.5.sp,
+                                        lineHeight = 23.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (active) Ink else Body
+                                    ),
+                                    onClick = { off -> wordAt(line.en, off)?.let { w -> popupWord = w } }
+                                )
+                            } else {
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(6.dp))
+                                        .clickable { revealed[i] = true }
+                                        .then(
+                                            if (Build.VERSION.SDK_INT >= 31) Modifier.blur(12.dp)
+                                            else Modifier.alpha(0.10f)
+                                        )
+                                ) {
+                                    Text(
+                                        line.en, fontSize = 15.5.sp, lineHeight = 23.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (active) Ink else Body
+                                    )
+                                }
+                            }
+                            if (line.zh.isNotEmpty()) {
+                                if (showZh) {
+                                    Text(
+                                        line.zh, fontSize = 12.5.sp,
+                                        color = if (active) Accent else Dim, lineHeight = 18.sp,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                } else if (sub == FamSub.EN) {
+                                    Text(
+                                        "显示翻译", fontSize = 10.sp, color = Dim2,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                            .clip(RoundedCornerShape(50)).background(Bg3)
+                                            .clickable { revealZh[i] = true }
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // 播放中的那一句右侧给「单句重播」
+                        if (active) {
+                            Box(
+                                Modifier.padding(start = 6.dp).size(30.dp).clip(CircleShape)
+                                    .background(AccentSoft)
+                                    .clickable {
+                                        LoopBus.loopDone = 0
+                                        waiting = false
+                                        controller?.seekTo(line.s)
+                                        controller?.play()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) { Text("↻", fontSize = 15.sp, color = Accent) }
                         }
                     }
                 }
+                item { Spacer(Modifier.height(6.dp)) }
             }
 
-            /* ---------- 底部控制区 ---------- */
+            /* ---------- 底部控制 ---------- */
             Surface(color = Bg2, shadowElevation = 10.dp) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
 
                     if (waiting) {
                         Row(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                            Modifier.fillMaxWidth().padding(top = 6.dp)
                                 .clip(RoundedCornerShape(12.dp)).background(AccentSoft)
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("这一句已播 $target 遍，听清了吗？", fontSize = 12.sp, color = Ink,
+                            Text("本句已播 $target 遍", fontSize = 11.5.sp, color = Ink,
                                 modifier = Modifier.weight(1f))
-                            Btn("↻ 再听一遍", primary = false) {
+                            PillBtn("↻ 再听", primary = false) {
                                 waiting = false
                                 LoopBus.loopDone = 0
                                 controller?.seekTo(lines.getOrNull(current)?.s ?: 0L)
                                 controller?.play()
                             }
                             Spacer(Modifier.width(6.dp))
-                            Btn("下一步 →", primary = true) {
-                                jumpTo(current + 1)
-                            }
+                            PillBtn("下一句 →", primary = true) { goNext() }
                         }
                     }
                     if (finished) {
                         Row(
-                            Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                            Modifier.fillMaxWidth().padding(top = 6.dp)
                                 .clip(RoundedCornerShape(12.dp)).background(Accent2Soft)
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("本幕播完 ✓", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                            Text("本幕播完", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Ink,
                                 modifier = Modifier.weight(1f))
-                            Btn("↻ 再来一遍", primary = false) {
+                            PillBtn("再来一遍", primary = false) {
                                 finished = false
                                 jumpTo(0)
                             }
                             Spacer(Modifier.width(6.dp))
-                            Btn("返回列表", primary = true) {
-                                controller?.pause()
-                                LoopBus.mode = LoopBus.OFF
-                                onBack()
+                            PillBtn("下一幕 →", primary = true) {
+                                if (actIdx + 1 < ep.acts.size) onSwitchAct(actIdx + 1) else onBack()
                             }
                         }
                     }
@@ -840,7 +1009,8 @@ private fun FamPlayerScreen(
                                 val ms = (v * 1000).toLong()
                                 controller?.seekTo(ms)
                                 posSec = v.toDouble()
-                                val i = lines.indexOfLast { it.s <= ms + 60 }.coerceIn(0, max(0, lines.lastIndex))
+                                val i = lines.indexOfLast { it.s <= ms + 60 }
+                                    .coerceIn(0, max(0, lines.lastIndex))
                                 current = i
                                 LoopBus.anchor = i
                                 LoopBus.loopDone = 0
@@ -854,35 +1024,35 @@ private fun FamPlayerScreen(
                         )
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(fmtTime(seekPreview?.toDouble() ?: posSec), fontSize = 11.sp, color = Dim)
-                        Text(fmtTime(durSec), fontSize = 11.sp, color = Dim)
+                        Text(fmtTime(seekPreview?.toDouble() ?: posSec), fontSize = 10.5.sp, color = Dim)
+                        Text("Act ${FamRepo.roman(act.act)} · ${fmtTime(durSec)}",
+                            fontSize = 10.5.sp, color = Dim)
                     }
 
                     Row(
-                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 2.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RoundBtn(Icons.Filled.SkipPrevious, 46) { jumpTo(current - 1) }
-                        Spacer(Modifier.width(20.dp))
+                        CircleBtn(Icons.Filled.SkipPrevious, 44) { jumpTo(current - 1) }
+                        Spacer(Modifier.width(22.dp))
                         Box(
-                            Modifier.size(62.dp).clip(CircleShape).background(Accent).clickable { togglePlay() },
+                            Modifier.size(60.dp).clip(CircleShape).background(Accent)
+                                .clickable { togglePlay() },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = "播放", tint = Color.White, modifier = Modifier.size(30.dp)
+                                contentDescription = "播放", tint = Color.White,
+                                modifier = Modifier.size(30.dp)
                             )
                         }
-                        Spacer(Modifier.width(20.dp))
-                        RoundBtn(Icons.Filled.SkipNext, 46) {
-                            // 「下一句」永远有下一句可跳（最后一句回到本句起播）
-                            jumpTo(current + 1)
-                        }
+                        Spacer(Modifier.width(22.dp))
+                        CircleBtn(Icons.Filled.SkipNext, 44) { goNext() }
                     }
 
                     Row(
-                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -891,18 +1061,18 @@ private fun FamPlayerScreen(
                             Text(
                                 m.label, fontSize = 11.5.sp,
                                 fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (on) Accent else Body,
+                                color = if (on) Color.White else Body,
                                 modifier = Modifier.clip(RoundedCornerShape(9.dp))
-                                    .background(if (on) AccentSoft else Bg3)
+                                    .background(if (on) Accent else Bg3)
                                     .clickable { applyMode(m) }
-                                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
                             )
                         }
                         Spacer(Modifier.weight(1f))
                         if (mode != FamMode.ALL) {
                             Text(
-                                if (target >= 5) "5 遍" else "$target 遍",
-                                fontSize = 11.5.sp, color = Accent, fontWeight = FontWeight.Medium,
+                                "$target 遍", fontSize = 11.5.sp, color = Ink,
+                                fontWeight = FontWeight.Medium,
                                 modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(Bg3)
                                     .clickable {
                                         val i = (FAM_TARGETS.indexOf(target) + 1) % FAM_TARGETS.size
@@ -916,8 +1086,7 @@ private fun FamPlayerScreen(
                             Spacer(Modifier.width(6.dp))
                         }
                         Text(
-                            if (speed % 1f == 0f) "${speed.toInt()}×" else "${speed}×",
-                            fontSize = 11.5.sp, color = Accent, fontWeight = FontWeight.Medium,
+                            spd(speed), fontSize = 11.5.sp, color = Ink, fontWeight = FontWeight.Medium,
                             modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(Bg3)
                                 .clickable {
                                     val i = (FAM_SPEEDS.indexOf(speed) + 1) % FAM_SPEEDS.size
@@ -932,17 +1101,14 @@ private fun FamPlayerScreen(
             }
         }
 
-        /* 查词弹层 */
-        popupWord?.let { w ->
-            FamWordPopup(raw = w, speaker = speaker, onClose = { popupWord = null })
-        }
+        popupWord?.let { w -> FamWordPopup(raw = w, speaker = speaker, onClose = { popupWord = null }) }
     }
 }
 
 /* ---------------- 小控件 ---------------- */
 
 @Composable
-private fun RoundBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, size: Int, onClick: () -> Unit) {
+private fun CircleBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, size: Int, onClick: () -> Unit) {
     Box(
         Modifier.size(size.dp).clip(CircleShape).background(Bg3).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
@@ -950,18 +1116,22 @@ private fun RoundBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, size
 }
 
 @Composable
-private fun Btn(text: String, primary: Boolean = false, onClick: () -> Unit) {
+private fun PillBtn(text: String, primary: Boolean = false, onClick: () -> Unit) {
     Text(
-        text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+        text, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
         color = if (primary) Color.White else Accent,
         modifier = Modifier.clip(RoundedCornerShape(9.dp))
             .background(if (primary) Accent else Bg2)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
     )
 }
 
-/* ---------------- 句子点词：取点击位置的单词 ---------------- */
+private fun p2(n: Int) = if (n < 10) "0$n" else "$n"
+
+private fun spd(s: Float) = if (s % 1f == 0f) "${s.toInt()}×" else "${s}×"
+
+/* ---------------- 句子点词 ---------------- */
 
 private val WORD_RE = Regex("[A-Za-z][A-Za-z'\\u2019\\-]*")
 
@@ -972,7 +1142,7 @@ private fun wordAt(text: String, offset: Int): String? {
     return null
 }
 
-/* ---------------- 查词弹层（复用离线词典 / 在线兜底） ---------------- */
+/* ---------------- 查词弹层 ---------------- */
 
 private sealed interface FamPopState {
     object Loading : FamPopState
@@ -1006,14 +1176,20 @@ private fun FamWordPopup(raw: String, speaker: Speaker, onClose: () -> Unit) {
 
     Box(
         Modifier.fillMaxSize().background(Color(0x40000000))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClose() },
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClose() },
         contentAlignment = Alignment.BottomCenter
     ) {
         Column(
             Modifier.fillMaxWidth().padding(10.dp)
                 .clip(RoundedCornerShape(20.dp)).background(Bg2)
                 .border(1.dp, Line, RoundedCornerShape(20.dp))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {}
                 .padding(horizontal = 18.dp, vertical = 15.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1022,21 +1198,30 @@ private fun FamWordPopup(raw: String, speaker: Speaker, onClose: () -> Unit) {
                 Surface(
                     shape = RoundedCornerShape(8.dp), color = AccentSoft,
                     modifier = Modifier.clickable { speaker.word(word) }
-                ) { Text("🔊", fontSize = 14.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) }
+                ) {
+                    Text("🔊", fontSize = 14.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                }
                 Spacer(Modifier.weight(1f))
                 Text("关闭", fontSize = 12.sp, color = Dim2, modifier = Modifier.clickable { onClose() })
             }
             when (val s = state) {
-                FamPopState.Loading -> Text("查询中…", fontSize = 12.5.sp, color = Accent,
-                    modifier = Modifier.padding(top = 12.dp))
-                is FamPopState.Err -> Text(s.msg, fontSize = 12.5.sp, color = Danger, lineHeight = 18.sp,
-                    modifier = Modifier.padding(top = 12.dp))
+                FamPopState.Loading -> Text(
+                    "查询中…", fontSize = 12.5.sp, color = Accent,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+                is FamPopState.Err -> Text(
+                    s.msg, fontSize = 12.5.sp, color = Danger, lineHeight = 18.sp,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
                 is FamPopState.Ok -> {
                     val r = s.r
-                    if (r.ipa.isNotBlank()) Text(r.ipa, fontSize = 13.sp, color = Accent2,
-                        modifier = Modifier.padding(top = 5.dp))
+                    if (r.ipa.isNotBlank()) Text(
+                        r.ipa, fontSize = 13.sp, color = Accent2,
+                        modifier = Modifier.padding(top = 5.dp)
+                    )
                     if (r.meanings.isEmpty() && r.translation.isBlank()) {
-                        Text("没查到释义", fontSize = 12.5.sp, color = Dim, modifier = Modifier.padding(top = 9.dp))
+                        Text("没查到释义", fontSize = 12.5.sp, color = Dim,
+                            modifier = Modifier.padding(top = 9.dp))
                     }
                     r.meanings.forEach { (p, m) ->
                         Row(Modifier.padding(top = 7.dp)) {
@@ -1046,7 +1231,8 @@ private fun FamWordPopup(raw: String, speaker: Speaker, onClose: () -> Unit) {
                         }
                     }
                     if (r.translation.isNotBlank() && r.meanings.isEmpty()) {
-                        Text(r.translation, fontSize = 14.sp, color = Body, modifier = Modifier.padding(top = 8.dp))
+                        Text(r.translation, fontSize = 14.sp, color = Body,
+                            modifier = Modifier.padding(top = 8.dp))
                     }
                     Text("来源：${s.from}", fontSize = 10.5.sp, color = Dim2,
                         modifier = Modifier.padding(top = 8.dp))

@@ -37,6 +37,9 @@ class PlaybackService : MediaSessionService() {
     // 卡住自愈：该播却没在播（seek 卡住 / 缓冲假死）时，连续几次就推一把
     private var stuckTicks = 0
 
+    // 整幕连播：上一次标记「已听」的句子，避免同一句反复记
+    private var lastAllDone = -1
+
     // 收听时长计数：真正的播放每秒 +1，连续满 5 秒记一次；界面关掉也照记
     private var accSec = 0.0
     private var sessionSec = 0
@@ -50,6 +53,7 @@ class PlaybackService : MediaSessionService() {
             runCatching {
                 selfHeal(p)
                 enforceLoop(p)
+                trackAllDone(p)
                 countListening(p)
             }
         }
@@ -105,7 +109,7 @@ class PlaybackService : MediaSessionService() {
                 if (playbackState == Player.STATE_ENDED) {
                     // 精听：整幕连播到结尾 → 通知界面「本幕播完」；单句循环/过关万一走到文件尾，拉回本句
                     if (LoopBus.mode == LoopBus.FAM_ALL) {
-                        LoopBus.onFamEvent?.invoke(1)
+                        LoopBus.onFamEvent?.invoke(1, -1)
                     } else if (LoopBus.mode == LoopBus.FAM_LOOP || LoopBus.mode == LoopBus.FAM_STEP) {
                         p.seekTo(LoopBus.lines.getOrNull(LoopBus.anchor) ?: 0L)
                         if (LoopBus.mode == LoopBus.FAM_LOOP) p.play()
@@ -211,6 +215,28 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /** 整幕连播时，跨过一句的结尾就把这一句记成「已听」（界面据此打勾/统计） */
+    private fun trackAllDone(p: ExoPlayer) {
+        if (LoopBus.mode != LoopBus.FAM_ALL) return
+        val ends = LoopBus.ends
+        if (ends.isEmpty() || !p.isPlaying) return
+        val pos = p.currentPosition
+        var i = -1
+        // 找到刚刚跨过去的那一句（最多往回看 3 句，避免一次跳很多时重复触发）
+        var k = 0
+        while (k < ends.size) {
+            if (ends[k] >= pos) { i = k - 1; break }
+            k++
+        }
+        if (i < 0) return
+        val key = i
+        if (key != lastAllDone) {
+            lastAllDone = key
+            LoopBus.onFamEvent?.invoke(2, key)
+            LoopBus.anchor = (key + 1).coerceIn(0, ends.size - 1)
+        }
+    }
+
     private fun enforceLoop(p: ExoPlayer) {
         val mode = LoopBus.mode
         val want = if (mode == LoopBus.BOOK) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
@@ -229,17 +255,22 @@ class PlaybackService : MediaSessionService() {
         if (mode == LoopBus.FAM_LOOP || mode == LoopBus.FAM_STEP) {
             val fe = LoopBus.ends.getOrElse(i) { if (i + 1 < arr.size) arr[i + 1] else p.duration }
             val stopAt = maxOf(start + 300L, fe - 150L)
-            if (pos >= stopAt || pos < start - 600) {
+            if (pos >= stopAt) {
+                // 这一句完整播完了一遍 → 通知界面标记「已听」
+                LoopBus.onFamEvent?.invoke(2, i)
+                runCatching { p.seekTo(start) }
                 if (mode == LoopBus.FAM_STEP) {
                     LoopBus.loopDone += 1
                     if (LoopBus.loopDone >= LoopBus.loopTarget.coerceAtLeast(1)) {
                         LoopBus.loopDone = 0
-                        runCatching { p.seekTo(start) }
                         p.pause()
-                        LoopBus.onFamEvent?.invoke(0)
+                        LoopBus.onFamEvent?.invoke(0, i)
                         return
                     }
                 }
+                if (!p.playWhenReady) p.play()
+            } else if (pos < start - 600) {
+                // 用户手动往回拖：只回到句首，不重复计数
                 runCatching { p.seekTo(start) }
                 if (!p.playWhenReady) p.play()
             }
