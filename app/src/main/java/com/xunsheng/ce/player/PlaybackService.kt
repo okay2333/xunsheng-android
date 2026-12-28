@@ -110,6 +110,10 @@ class PlaybackService : MediaSessionService() {
                     // 精听：整幕连播到结尾 → 通知界面「本幕播完」；单句循环/过关万一走到文件尾，拉回本句
                     if (LoopBus.mode == LoopBus.FAM_ALL) {
                         LoopBus.onFamEvent?.invoke(1, -1)
+                    } else if (LoopBus.mode == LoopBus.FAM_ACT) {
+                        // 整幕循环兜底：万一走到文件尾，回第一句接着播
+                        p.seekTo(LoopBus.lines.firstOrNull() ?: 0L)
+                        p.play()
                     } else if (LoopBus.mode == LoopBus.FAM_LOOP || LoopBus.mode == LoopBus.FAM_STEP) {
                         p.seekTo(LoopBus.lines.getOrNull(LoopBus.anchor) ?: 0L)
                         if (LoopBus.mode == LoopBus.FAM_LOOP) p.play()
@@ -218,7 +222,7 @@ class PlaybackService : MediaSessionService() {
 
     /** 整幕连播时，跨过一句的结尾就把这一句记成「已听」（界面据此打勾/统计） */
     private fun trackAllDone(p: ExoPlayer) {
-        if (LoopBus.mode != LoopBus.FAM_ALL) return
+        if (LoopBus.mode != LoopBus.FAM_ALL && LoopBus.mode != LoopBus.FAM_ACT) return
         val ends = LoopBus.ends
         if (ends.isEmpty() || !p.isPlaying) return
         val pos = p.currentPosition
@@ -240,9 +244,11 @@ class PlaybackService : MediaSessionService() {
 
     private fun enforceLoop(p: ExoPlayer) {
         val mode = LoopBus.mode
-        val want = if (mode == LoopBus.BOOK) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+        // 整课循环 / 整幕循环都交给 ExoPlayer 自己 repeat，无缝回到开头
+        val want = if (mode == LoopBus.BOOK || mode == LoopBus.FAM_ACT) Player.REPEAT_MODE_ALL
+                   else Player.REPEAT_MODE_OFF
         if (p.repeatMode != want) p.repeatMode = want
-        if (mode == LoopBus.OFF || mode == LoopBus.BOOK || mode == LoopBus.FAM_ALL) return
+        if (mode == LoopBus.OFF || mode == LoopBus.BOOK || mode == LoopBus.FAM_ALL || mode == LoopBus.FAM_ACT) return
 
         val arr = LoopBus.lines
         if (arr.isEmpty() || followPending) return

@@ -10,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -107,6 +109,7 @@ object FamUiState {
 
 enum class FamMode(val label: String, val code: Int) {
     ALL("连播", LoopBus.FAM_ALL),
+    ACT("整幕循环", LoopBus.FAM_ACT),
     LOOP("单句循环", LoopBus.FAM_LOOP),
     STEP("逐句过关", LoopBus.FAM_STEP)
 }
@@ -693,7 +696,7 @@ private fun FamPlayerScreen(
             if (c.currentPosition >= 0) posSec = pos
             if (c.duration > 0) durSec = c.duration / 1000.0
             if (c.isPlaying) {
-                val i = if (mode == FamMode.ALL) {
+                val i = if (mode == FamMode.ALL || mode == FamMode.ACT) {
                     lines.indexOfLast { it.s <= (pos * 1000).toLong() + 60 }
                         .coerceIn(0, max(0, lines.lastIndex))
                 } else {
@@ -1195,23 +1198,28 @@ private fun FamPlayerScreen(
 
                     Row(
                         Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FamMode.entries.forEach { m ->
-                            val on = m == mode
-                            Text(
-                                m.label, fontSize = 11.5.sp,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (on) Color.White else Body,
-                                modifier = Modifier.clip(RoundedCornerShape(9.dp))
-                                    .background(if (on) Accent else Bg3)
-                                    .clickable { applyMode(m) }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
-                            )
+                        Row(
+                            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FamMode.entries.forEach { m ->
+                                val on = m == mode
+                                Text(
+                                    m.label, fontSize = 11.5.sp, maxLines = 1,
+                                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (on) Color.White else Body,
+                                    modifier = Modifier.clip(RoundedCornerShape(9.dp))
+                                        .background(if (on) Accent else Bg3)
+                                        .clickable { applyMode(m) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
                         }
-                        Spacer(Modifier.weight(1f))
-                        if (mode != FamMode.ALL) {
+                        Spacer(Modifier.width(6.dp))
+                        if (mode == FamMode.STEP) {
                             Text(
                                 "$target 遍", fontSize = 11.5.sp, color = Ink,
                                 fontWeight = FontWeight.Medium,

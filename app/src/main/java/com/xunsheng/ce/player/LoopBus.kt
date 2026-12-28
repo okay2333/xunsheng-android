@@ -18,6 +18,7 @@ object LoopBus {
     const val FAM_ALL = 4     // 整幕连播：不循环，播完通知界面
     const val FAM_LOOP = 5    // 单句无限循环：到句尾回卷
     const val FAM_STEP = 6    // 逐句过关：每句播 loopTarget 遍后自动暂停，通知界面
+    const val FAM_ACT = 7     // 整幕循环：这一节播到结尾自动回到第一句，一直循环
 
     /** 当前循环档 */
     @Volatile
