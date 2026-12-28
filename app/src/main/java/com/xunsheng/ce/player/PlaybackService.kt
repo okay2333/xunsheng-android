@@ -236,21 +236,10 @@ class PlaybackService : MediaSessionService() {
         if (starts.isEmpty() || ends.isEmpty()) return
         if (p.playbackState != Player.STATE_READY) return
         val aStart = starts.first()
-        val aEnd = ends.last()
         val pos = p.currentPosition
         if (pos < aStart - 120L) {
-            // 还在片头背景音里 → 跳到第一句对白
+            // 还在片头背景音里 → 跳到第一句对白（片尾不动，照常播完）
             runCatching { p.seekTo(aStart) }
-            return
-        }
-        if (pos >= aEnd + 300L && p.isPlaying) {
-            if (mode == LoopBus.FAM_ALL) {
-                p.pause()
-                LoopBus.onFamEvent?.invoke(1, -1)
-            } else {
-                runCatching { p.seekTo(aStart) }
-                if (!p.playWhenReady) p.play()
-            }
         }
     }
 
@@ -317,9 +306,9 @@ class PlaybackService : MediaSessionService() {
 
     private fun enforceLoop(p: ExoPlayer) {
         val mode = LoopBus.mode
-        // 整课循环交给 ExoPlayer 自己 repeat；整幕循环只有在「不跳过片头片尾」时才整文件 repeat，
-        // 跳过时由 edgeSkip 在最后一句播完处回卷到第一句对白
-        val want = if (mode == LoopBus.BOOK || (mode == LoopBus.FAM_ACT && !LoopBus.skipEdge))
+        // 整课循环 / 整幕循环交给 ExoPlayer 自己 repeat（整幕循环整文件重复；
+        // 开「跳过片头」时每次回到文件头都会被 edgeSkip 拉过片头背景音，片尾照常播）
+        val want = if (mode == LoopBus.BOOK || mode == LoopBus.FAM_ACT)
                        Player.REPEAT_MODE_ALL
                    else Player.REPEAT_MODE_OFF
         if (p.repeatMode != want) p.repeatMode = want

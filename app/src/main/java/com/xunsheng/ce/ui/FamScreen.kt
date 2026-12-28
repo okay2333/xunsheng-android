@@ -575,7 +575,7 @@ private fun FamPlayerScreen(
     }
     var waitLeft by remember { mutableIntStateOf(0) }
     var playedNow by remember { mutableIntStateOf(0) }
-    /** 跳过片头片尾（对话前的背景音 / 片尾曲），默认开启 */
+    /** 跳过片头（对话前的背景音），默认开启；片尾照常播 */
     var skipEdge by remember { mutableStateOf(setPrefs.getBoolean("fam_skip_edge", true)) }
     /** 角色扮演：我自己读的角色名（空 = 关闭，整幕连播/整幕循环时生效） */
     var role by remember(act.f) { mutableStateOf("") }
@@ -987,7 +987,7 @@ private fun FamPlayerScreen(
                 Text("已听 $doneCount", fontSize = 11.sp, color = Accent2)
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "跳过片头片尾",
+                    "跳过片头",
                     fontSize = 10.sp, maxLines = 1,
                     fontWeight = if (skipEdge) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (skipEdge) Accent else Dim2,
