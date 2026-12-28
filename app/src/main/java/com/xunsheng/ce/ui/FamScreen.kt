@@ -71,6 +71,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
@@ -123,7 +124,7 @@ enum class FamView(val label: String, val hint: String) { LYRICS("歌词", "歌�
 
 /** 逐句过关：一句播完后停顿几秒再自动进下一句，给跟读和回忆留时间 */
 
-private val FAM_SPEEDS = listOf(0.75f, 1f, 1.25f, 1.5f)
+private val FAM_SPEEDS = listOf(0.5f, 0.6f, 0.75f, 0.9f, 1f, 1.1f, 1.25f, 1.5f)
 
 @Composable
 fun FamScreen(holder: PlayerHolder, store: StatsStore, speaker: Speaker) {
@@ -561,6 +562,10 @@ private fun FamPlayerScreen(
     var durSec by remember { mutableDoubleStateOf(act.dur) }
     var seekPreview by remember { mutableStateOf<Float?>(null) }
     var waiting by remember { mutableStateOf(false) }
+    /** 逐句过关：本句临时语速（0f = 用全局语速 speed）；离开这句自动恢复全局语速 */
+    var lineSpeed by remember { mutableStateOf(0f) }
+    /** 逐句过关：这一句已经听了几遍（每读完一遍 +1） */
+    var playedNow by remember { mutableIntStateOf(1) }
     var finished by remember { mutableStateOf(false) }
     var errMsg by remember { mutableStateOf<String?>(null) }
     var doneVer by remember { mutableIntStateOf(0) }
@@ -623,6 +628,8 @@ private fun FamPlayerScreen(
         seekPreview = null
         waiting = false
         finished = false
+        lineSpeed = 0f
+        playedNow = 1
         myTurn = -1
         LoopBus.roleHandled = -1
         LoopBus.roleListen = -1
@@ -692,6 +699,7 @@ private fun FamPlayerScreen(
             when (ev) {
                 0 -> {                 // 逐句过关：这一句读完了一遍，已停住等用户选择（再听一遍 / 下一句）
                     waiting = true
+                    playedNow = LoopBus.loopDone.coerceAtLeast(1)
                     if (idx >= 0) current = idx
                 }
                 1 -> finished = true  // 整幕播完
@@ -755,6 +763,9 @@ private fun FamPlayerScreen(
         myTurn = -1
         waiting = false
         finished = false
+        lineSpeed = 0f
+        playedNow = 1
+        controller?.playbackParameters = PlaybackParameters(speed)
         controller?.seekTo(lines[idx].s)
         if (play) controller?.play()
     }
@@ -771,9 +782,12 @@ private fun FamPlayerScreen(
         myTurn = -1
         waiting = false
         finished = false
+        lineSpeed = 0f
+        playedNow = 1
         // 角色扮演只在连播 / 整幕循环下有意义
         if (m == FamMode.LOOP || m == FamMode.STEP) role = ""
         val c = controller ?: return
+        c.playbackParameters = PlaybackParameters(speed)
         c.seekTo(lines.getOrNull(current)?.s ?: 0L)
         c.play()
     }
@@ -816,13 +830,19 @@ private fun FamPlayerScreen(
         }
     }
 
-    /* 逐句过关：从本句句首再播一遍（播完一遍又会停住） */
+    /* 逐句过关：从本句句首再播一遍（播完一遍又会停住；遍数继续累计，临时语速保留） */
     fun replayLine() {
         waiting = false
         LoopBus.holdUntil = 0
-        LoopBus.loopDone = 0
+        controller?.playbackParameters = PlaybackParameters(if (lineSpeed > 0f) lineSpeed else speed)
         controller?.seekTo(lines.getOrNull(current)?.s ?: 0L)
         controller?.play()
+    }
+
+    /* 逐句过关：设置本句临时语速（只对这一句生效，换到下一句恢复全局语速） */
+    fun setLineSpeed(v: Float) {
+        lineSpeed = if (v == speed) 0f else v
+        controller?.playbackParameters = PlaybackParameters(if (lineSpeed > 0f) lineSpeed else speed)
     }
 
     fun togglePlay() {
@@ -1226,20 +1246,97 @@ private fun FamPlayerScreen(
                         }
                     }
                     if (waiting) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 6.dp)
-                                .clip(RoundedCornerShape(12.dp)).background(AccentSoft)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        val effSpeed = if (lineSpeed > 0f) lineSpeed else speed
+                        Column(
+                            Modifier.fillMaxWidth().padding(top = 8.dp)
+                                .clip(RoundedCornerShape(14.dp)).background(AccentSoft)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("本句听完了一遍", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
-                                Text("再听一遍，还是听懂了去下一句？", fontSize = 10.sp, color = Dim,
-                                    modifier = Modifier.padding(top = 2.dp))
+                            /* 标题行：图标 + 状态 + 已听遍数 */
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(22.dp).clip(CircleShape).background(Accent),
+                                    contentAlignment = Alignment.Center
+                                ) { Text("🎧", fontSize = 11.sp) }
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("本句已听完", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Ink)
+                                    Text(
+                                        if (effSpeed < 1f) "已放慢到 ${spd(effSpeed)}，再听一遍会更容易听懂"
+                                        else "没听清就降点语速再听一遍，听懂了直接去下一句",
+                                        fontSize = 10.sp, color = Dim, lineHeight = 14.sp,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "已听 $playedNow 遍",
+                                    fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Accent,
+                                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Bg2)
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
                             }
-                            PillBtn("↻ 再听一遍", primary = false) { replayLine() }
-                            Spacer(Modifier.width(6.dp))
-                            PillBtn("听懂了，下一句 →", primary = true) { goNext() }
+
+                            /* 本句语速：只对这一句临时生效，换句恢复全局语速 */
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("本句语速", fontSize = 10.5.sp, color = Dim)
+                                Spacer(Modifier.width(6.dp))
+                                Row(
+                                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FAM_SPEEDS.forEach { v ->
+                                        val on = effSpeed == v
+                                        Text(
+                                            spd(v), fontSize = 11.sp, maxLines = 1,
+                                            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (on) Color.White else Body,
+                                            modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                                .background(if (on) Accent else Bg2)
+                                                .border(1.dp, if (on) Accent else Line, RoundedCornerShape(8.dp))
+                                                .clickable { setLineSpeed(v) }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (lineSpeed > 0f) {
+                                Text(
+                                    "只对本句生效，进入下一句自动恢复 ${spd(speed)}",
+                                    fontSize = 9.5.sp, color = Accent,
+                                    modifier = Modifier.padding(top = 5.dp)
+                                )
+                            }
+
+                            /* 两个动作：再听一遍（保留当前语速） / 听懂了去下一句（恢复全局语速） */
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 9.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    if (effSpeed == 1f) "↻ 再听一遍" else "↻ 用 ${spd(effSpeed)} 再听一遍",
+                                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Accent,
+                                    textAlign = TextAlign.Center, maxLines = 1,
+                                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                        .background(Bg2)
+                                        .border(1.dp, Accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                        .clickable { replayLine() }
+                                        .padding(vertical = 9.dp)
+                                )
+                                Text(
+                                    "听懂了 · 下一句 →",
+                                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+                                    textAlign = TextAlign.Center, maxLines = 1,
+                                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                        .background(Accent)
+                                        .clickable { goNext() }
+                                        .padding(vertical = 9.dp)
+                                )
+                            }
                         }
                     }
                     if (finished) {
@@ -1280,6 +1377,9 @@ private fun FamPlayerScreen(
                                 LoopBus.loopDone = 0
                                 waiting = false
                                 finished = false
+                                lineSpeed = 0f
+                                playedNow = 1
+                                controller?.playbackParameters = PlaybackParameters(speed)
                             }
                         },
                         valueRange = 0f..total,
@@ -1344,6 +1444,7 @@ private fun FamPlayerScreen(
                                 .clickable {
                                     val i = (FAM_SPEEDS.indexOf(speed) + 1) % FAM_SPEEDS.size
                                     speed = FAM_SPEEDS[i]
+                                    lineSpeed = 0f
                                     controller?.playbackParameters = PlaybackParameters(speed)
                                     setPrefs.edit().putFloat("fam_speed", speed).apply()
                                 }
