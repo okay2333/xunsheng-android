@@ -6,12 +6,12 @@ import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,9 +31,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -63,6 +65,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -93,10 +96,10 @@ import com.xunsheng.ce.data.StatsStore
 import com.xunsheng.ce.data.fmtTime
 import com.xunsheng.ce.player.LoopBus
 import com.xunsheng.ce.player.PlayerHolder
+import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlin.math.max
 
 /* ================= 精听：资源库 → 教材 → 播放页 ================= */
 
@@ -1438,6 +1441,7 @@ private sealed interface FamPopState {
 @Composable
 private fun FamWordPopup(raw: String, speaker: Speaker, onClose: () -> Unit) {
     val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var state by remember(raw) { mutableStateOf<FamPopState>(FamPopState.Loading) }
     val word = remember(raw) {
         raw.trim().trim { c -> !c.isLetter() && c != '\'' && c != '\u2019' && c != '-' }
@@ -1467,60 +1471,73 @@ private fun FamWordPopup(raw: String, speaker: Speaker, onClose: () -> Unit) {
             ) { onClose() },
         contentAlignment = Alignment.BottomCenter
     ) {
-        Column(
-            Modifier.fillMaxWidth().padding(10.dp)
-                .clip(RoundedCornerShape(20.dp)).background(Bg2)
-                .border(1.dp, Line, RoundedCornerShape(20.dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
-                .padding(horizontal = 18.dp, vertical = 15.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(word, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
-                Spacer(Modifier.width(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp), color = AccentSoft,
-                    modifier = Modifier.clickable { speaker.word(word) }
-                ) {
-                    Text("🔊", fontSize = 14.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
-                }
-                Spacer(Modifier.weight(1f))
-                Text("关闭", fontSize = 12.sp, color = Dim2, modifier = Modifier.clickable { onClose() })
-            }
-            when (val s = state) {
-                FamPopState.Loading -> Text(
-                    "查询中…", fontSize = 12.5.sp, color = Accent,
-                    modifier = Modifier.padding(top = 12.dp)
-                )
-                is FamPopState.Err -> Text(
-                    s.msg, fontSize = 12.5.sp, color = Danger, lineHeight = 18.sp,
-                    modifier = Modifier.padding(top = 12.dp)
-                )
-                is FamPopState.Ok -> {
-                    val r = s.r
-                    if (r.ipa.isNotBlank()) Text(
-                        r.ipa, fontSize = 13.sp, color = Accent2,
-                        modifier = Modifier.padding(top = 5.dp)
-                    )
-                    if (r.meanings.isEmpty() && r.translation.isBlank()) {
-                        Text("没查到释义", fontSize = 12.5.sp, color = Dim,
-                            modifier = Modifier.padding(top = 9.dp))
+        SelectionContainer {
+            Column(
+                Modifier.fillMaxWidth().padding(10.dp)
+                    .clip(RoundedCornerShape(20.dp)).background(Bg2)
+                    .border(1.dp, Line, RoundedCornerShape(20.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+                    .padding(horizontal = 18.dp, vertical = 15.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(word, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    Spacer(Modifier.width(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp), color = AccentSoft,
+                        modifier = Modifier.clickable { speaker.word(word) }
+                    ) {
+                        Text("🔊", fontSize = 14.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
                     }
-                    r.meanings.forEach { (p, m) ->
-                        Row(Modifier.padding(top = 7.dp)) {
-                            if (p.isNotBlank()) Text("$p ", fontSize = 13.sp, color = Warn,
-                                fontWeight = FontWeight.SemiBold)
-                            Text(m, fontSize = 13.5.sp, color = Body, lineHeight = 20.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp), color = Bg3,
+                        modifier = Modifier.clickable {
+                            clipboard.setText(AnnotatedString(word))
+                            Toast.makeText(ctx, "已复制：$word", Toast.LENGTH_SHORT).show()
                         }
+                    ) {
+                        Text("复制", fontSize = 12.sp, color = Body, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
                     }
-                    if (r.translation.isNotBlank() && r.meanings.isEmpty()) {
-                        Text(r.translation, fontSize = 14.sp, color = Body,
+                    Spacer(Modifier.weight(1f))
+                    Text("关闭", fontSize = 12.sp, color = Dim2, modifier = Modifier.clickable { onClose() })
+                }
+                when (val s = state) {
+                    FamPopState.Loading -> Text(
+                        "查询中…", fontSize = 12.5.sp, color = Accent,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    is FamPopState.Err -> Text(
+                        s.msg, fontSize = 12.5.sp, color = Danger, lineHeight = 18.sp,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    is FamPopState.Ok -> {
+                        val r = s.r
+                        if (r.ipa.isNotBlank()) Text(
+                            r.ipa, fontSize = 13.sp, color = Accent2,
+                            modifier = Modifier.padding(top = 5.dp)
+                        )
+                        if (r.meanings.isEmpty() && r.translation.isBlank()) {
+                            Text("没查到释义", fontSize = 12.5.sp, color = Dim,
+                                modifier = Modifier.padding(top = 9.dp))
+                        }
+                        r.meanings.forEach { (p, m) ->
+                            Row(Modifier.padding(top = 7.dp)) {
+                                if (p.isNotBlank()) Text("$p ", fontSize = 13.sp, color = Warn,
+                                    fontWeight = FontWeight.SemiBold)
+                                Text(m, fontSize = 13.5.sp, color = Body, lineHeight = 20.sp)
+                            }
+                        }
+                        if (r.translation.isNotBlank() && r.meanings.isEmpty()) {
+                            Text(r.translation, fontSize = 14.sp, color = Body,
+                                modifier = Modifier.padding(top = 8.dp))
+                        }
+                        Text("来源：${s.from}", fontSize = 10.5.sp, color = Dim2,
                             modifier = Modifier.padding(top = 8.dp))
                     }
-                    Text("来源：${s.from}", fontSize = 10.5.sp, color = Dim2,
-                        modifier = Modifier.padding(top = 8.dp))
                 }
             }
         }

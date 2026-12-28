@@ -3,11 +3,13 @@ package com.xunsheng.ce.ui
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Search
@@ -51,24 +56,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.xunsheng.ce.data.Ecdict
 import com.xunsheng.ce.data.DataRepository
+import com.xunsheng.ce.data.Ecdict
 import com.xunsheng.ce.data.LookupCache
 import com.xunsheng.ce.data.LookupResult
 import com.xunsheng.ce.data.OnlineDict
@@ -872,6 +876,7 @@ private sealed interface PopState {
 @Composable
 private fun WordPopup(raw: String, speaker: Speaker, onClose: () -> Unit) {
     val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var state by remember(raw) { mutableStateOf<PopState>(PopState.Loading) }
 
     val word = remember(raw) {
@@ -907,60 +912,73 @@ private fun WordPopup(raw: String, speaker: Speaker, onClose: () -> Unit) {
             ) { onClose() },
         contentAlignment = Alignment.BottomCenter
     ) {
-        Column(
-            Modifier.fillMaxWidth()
-                .padding(10.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(Bg2)
-                .border(1.dp, Line, RoundedCornerShape(20.dp))
-                // 卡片内部点一下不关闭
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {}
-                .padding(horizontal = 18.dp, vertical = 16.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(word, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ink)
-                Spacer(Modifier.width(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = AccentSoft,
-                    modifier = Modifier.clickable { speaker.word(word) }
-                ) {
-                    Text("🔊", fontSize = 14.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
-                }
-                Spacer(Modifier.weight(1f))
-                Text("关闭", fontSize = 12.sp, color = Dim2, modifier = Modifier.clickable { onClose() })
-            }
-
-            when (val s = state) {
-                PopState.Loading -> Text("查询中…", fontSize = 12.5.sp, color = Accent,
-                    modifier = Modifier.padding(top = 12.dp))
-                is PopState.Err -> Text(s.msg, fontSize = 12.5.sp, color = Danger, lineHeight = 18.sp,
-                    modifier = Modifier.padding(top = 12.dp))
-                is PopState.Ok -> {
-                    val r = s.r
-                    if (r.ipa.isNotBlank()) {
-                        Text(r.ipa, fontSize = 13.sp, color = Accent2, modifier = Modifier.padding(top = 6.dp))
+        SelectionContainer {
+            Column(
+                Modifier.fillMaxWidth()
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Bg2)
+                    .border(1.dp, Line, RoundedCornerShape(20.dp))
+                    // 卡片内部点一下不关闭
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(word, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    Spacer(Modifier.width(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = AccentSoft,
+                        modifier = Modifier.clickable { speaker.word(word) }
+                    ) {
+                        Text("🔊", fontSize = 14.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
                     }
-                    if (r.meanings.isEmpty() && r.translation.isBlank()) {
-                        Text("没查到释义", fontSize = 12.5.sp, color = Dim,
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp), color = Bg3,
+                        modifier = Modifier.clickable {
+                            clipboard.setText(AnnotatedString(word))
+                            Toast.makeText(ctx, "已复制：$word", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text("复制", fontSize = 12.sp, color = Body, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text("关闭", fontSize = 12.sp, color = Dim2, modifier = Modifier.clickable { onClose() })
+                }
+
+                when (val s = state) {
+                    PopState.Loading -> Text("查询中…", fontSize = 12.5.sp, color = Accent,
+                        modifier = Modifier.padding(top = 12.dp))
+                    is PopState.Err -> Text(s.msg, fontSize = 12.5.sp, color = Danger, lineHeight = 18.sp,
+                        modifier = Modifier.padding(top = 12.dp))
+                    is PopState.Ok -> {
+                        val r = s.r
+                        if (r.ipa.isNotBlank()) {
+                            Text(r.ipa, fontSize = 13.sp, color = Accent2, modifier = Modifier.padding(top = 6.dp))
+                        }
+                        if (r.meanings.isEmpty() && r.translation.isBlank()) {
+                            Text("没查到释义", fontSize = 12.5.sp, color = Dim,
+                                modifier = Modifier.padding(top = 10.dp))
+                        }
+                        r.meanings.forEach { (p, m) ->
+                            Row(Modifier.padding(top = 8.dp)) {
+                                if (p.isNotBlank()) Text("$p ", fontSize = 13.sp, color = Warn,
+                                    fontWeight = FontWeight.SemiBold)
+                                Text(m, fontSize = 13.5.sp, color = Body, lineHeight = 20.sp)
+                            }
+                        }
+                        if (r.translation.isNotBlank() && r.meanings.isEmpty()) {
+                            Text(r.translation, fontSize = 14.sp, color = Body,
+                                modifier = Modifier.padding(top = 8.dp))
+                        }
+                        Text("来源：${s.from}", fontSize = 10.5.sp, color = Dim2,
                             modifier = Modifier.padding(top = 10.dp))
                     }
-                    r.meanings.forEach { (p, m) ->
-                        Row(Modifier.padding(top = 8.dp)) {
-                            if (p.isNotBlank()) Text("$p ", fontSize = 13.sp, color = Warn,
-                                fontWeight = FontWeight.SemiBold)
-                            Text(m, fontSize = 13.5.sp, color = Body, lineHeight = 20.sp)
-                        }
-                    }
-                    if (r.translation.isNotBlank() && r.meanings.isEmpty()) {
-                        Text(r.translation, fontSize = 14.sp, color = Body,
-                            modifier = Modifier.padding(top = 8.dp))
-                    }
-                    Text("来源：${s.from}", fontSize = 10.5.sp, color = Dim2,
-                        modifier = Modifier.padding(top = 10.dp))
                 }
             }
         }
