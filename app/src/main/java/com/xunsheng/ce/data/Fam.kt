@@ -30,7 +30,9 @@ data class FamLine(
     /** 句尾（毫秒） */
     val e: Long = 0L,
     val en: String = "",
-    val zh: String = ""
+    val zh: String = "",
+    /** 这句话的说话人（剧本角色名，可能为空） */
+    val sp: String = ""
 )
 
 @Serializable

@@ -575,6 +575,13 @@ private fun FamPlayerScreen(
     }
     var waitLeft by remember { mutableIntStateOf(0) }
     var playedNow by remember { mutableIntStateOf(0) }
+    /** 跳过片头片尾（对话前的背景音 / 片尾曲），默认开启 */
+    var skipEdge by remember { mutableStateOf(setPrefs.getBoolean("fam_skip_edge", true)) }
+    /** 角色扮演：我自己读的角色名（空 = 关闭，整幕连播/整幕循环时生效） */
+    var role by remember(act.f) { mutableStateOf("") }
+    /** 角色扮演：轮到我读的句子下标 + 倒计时秒数 */
+    var myTurn by remember { mutableIntStateOf(-1) }
+    var myLeft by remember { mutableIntStateOf(0) }
     val revealed = remember(act.f, sub) { mutableStateMapOf<Int, Boolean>() }
     val revealZh = remember(act.f, sub) { mutableStateMapOf<Int, Boolean>() }
     val bits = remember(doneVer, act.f) { FamProgress.bits(ctx, ep.id, act.act, lines.size) }
@@ -582,6 +589,14 @@ private fun FamPlayerScreen(
 
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = max(0, current - 1))
     val pagerState = rememberPagerState(initialPage = current, pageCount = { lines.size })
+
+    /* 本幕可扮演的角色：按台词量从多到少，至少 3 句，最多 4 个（A / B / C / D） */
+    val roles = remember(act.f) {
+        lines.filter { it.sp.isNotEmpty() }
+            .groupingBy { it.sp }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .filter { it.value >= 3 }.take(4).map { it.key }
+    }
 
     /* 屏幕常亮：手放桌上跟读时不想屏幕灭 */
     DisposableEffect(Unit) {
@@ -602,6 +617,8 @@ private fun FamPlayerScreen(
         LoopBus.famEp = ep.id
         LoopBus.famAct = act.act
         LoopBus.ends = ends
+        LoopBus.sps = lines.map { it.sp }.toTypedArray()
+        LoopBus.skipEdge = skipEdge
         LoopBus.loopTarget = target
         LoopBus.loopDone = 0
         LoopBus.holdUntil = 0
@@ -610,6 +627,9 @@ private fun FamPlayerScreen(
         seekPreview = null
         waiting = false
         finished = false
+        myTurn = -1
+        LoopBus.roleHandled = -1
+        LoopBus.roleListen = -1
         if (sameLoaded) {
             runCatching { c.playbackParameters = PlaybackParameters(speed) }
             posSec = (c.currentPosition / 1000.0).coerceAtLeast(0.0)
@@ -634,13 +654,23 @@ private fun FamPlayerScreen(
         )
         c.prepare()
         c.playbackParameters = PlaybackParameters(speed)
-        val startMs = lines.getOrNull(current)?.s ?: 0L
+        // 跳过片头：从第一句对白开始；关掉时从文件头（含片头背景音）开始播
+        val startMs = if (current <= 0 && !skipEdge) 0L else (lines.getOrNull(current)?.s ?: 0L)
         posSec = startMs / 1000.0
         runCatching { c.seekTo(startMs) }
         // 点进来就是想听：直接从这一句开始
         c.play()
         FamDownloads.autoCache(ctx, act.f)
     }
+
+    /* 角色 / 片头片尾开关同步到播放服务 */
+    LaunchedEffect(role) {
+        LoopBus.role = role
+        LoopBus.roleHandled = -1
+        LoopBus.roleListen = -1
+        myTurn = -1
+    }
+    LaunchedEffect(skipEdge) { LoopBus.skipEdge = skipEdge }
 
     /* 播放器监听 + 服务事件 */
     DisposableEffect(controller) {
@@ -677,6 +707,7 @@ private fun FamPlayerScreen(
                         doneVer++
                     }
                 }
+                3 -> myTurn = idx     // 角色扮演：轮到我自己读，播放器已停在这句句首
             }
         }
         LoopBus.onError = { msg -> errMsg = msg }
@@ -695,6 +726,7 @@ private fun FamPlayerScreen(
             val pos = c.currentPosition / 1000.0
             if (c.currentPosition >= 0) posSec = pos
             if (c.duration > 0) durSec = c.duration / 1000.0
+            if (myTurn >= 0 && LoopBus.roleHandled != myTurn) myTurn = -1
             if (c.isPlaying) {
                 val i = if (mode == FamMode.ALL || mode == FamMode.ACT) {
                     lines.indexOfLast { it.s <= (pos * 1000).toLong() + 60 }
@@ -724,6 +756,9 @@ private fun FamPlayerScreen(
         LoopBus.anchor = idx
         LoopBus.loopDone = 0
         LoopBus.holdUntil = 0
+        LoopBus.roleHandled = -1
+        LoopBus.roleListen = -1
+        myTurn = -1
         waiting = false
         finished = false
         controller?.seekTo(lines[idx].s)
@@ -737,11 +772,54 @@ private fun FamPlayerScreen(
         LoopBus.anchor = current
         LoopBus.loopDone = 0
         LoopBus.holdUntil = 0
+        LoopBus.roleHandled = -1
+        LoopBus.roleListen = -1
+        myTurn = -1
         waiting = false
         finished = false
+        // 角色扮演只在连播 / 整幕循环下有意义
+        if (m == FamMode.LOOP || m == FamMode.STEP) role = ""
         val c = controller ?: return
         c.seekTo(lines.getOrNull(current)?.s ?: 0L)
         c.play()
+    }
+
+    /* 角色扮演：点「听原音」放行这一句；点「读完了」或倒计时结束进入下一句 */
+    fun roleListenNow(i: Int) {
+        if (i !in lines.indices) return
+        LoopBus.roleListen = i
+        LoopBus.roleHandled = i
+        myTurn = -1
+        controller?.seekTo(lines[i].s)
+        controller?.play()
+    }
+
+    fun roleDone(i: Int) {
+        myTurn = -1
+        LoopBus.roleHandled = -1
+        LoopBus.roleListen = -1
+        val at = if (i in lines.indices) i else current
+        if (at < lines.lastIndex) jumpTo(at + 1)
+        else if (actIdx + 1 < ep.acts.size) onSwitchAct(actIdx + 1)
+        else {
+            finished = true
+            controller?.pause()
+        }
+    }
+
+    /* 选角色：如果当前是单句循环/逐句过关，自动切到整幕循环（角色扮演靠连播推进） */
+    fun chooseRole(name: String) {
+        if (name.isNotEmpty() && mode != FamMode.ALL && mode != FamMode.ACT) applyMode(FamMode.ACT)
+        role = if (role == name) "" else name
+        LoopBus.roleHandled = -1
+        LoopBus.roleListen = -1
+        myTurn = -1
+        // 停在原句重新走一遍角色判定（取消角色时直接接着播）
+        val c = controller ?: return
+        if (!c.isPlaying) {
+            c.seekTo(lines.getOrNull(current)?.s ?: 0L)
+            c.play()
+        }
     }
 
     fun togglePlay() {
@@ -753,6 +831,10 @@ private fun FamPlayerScreen(
         if (finished) {
             finished = false
             jumpTo(0)
+            return
+        }
+        if (myTurn >= 0 && myTurn == current) {   // 轮到我读时按播放 = 听原音
+            roleListenNow(myTurn)
             return
         }
         LoopBus.anchor = current
@@ -791,6 +873,20 @@ private fun FamPlayerScreen(
         }
         if (!waiting) return@LaunchedEffect
         if (playedNow >= LoopBus.loopTarget.coerceAtLeast(1)) goNext() else replayLine()
+    }
+
+    /* 角色扮演：轮到我读时按句子时长留出跟读时间（句长 + 2 秒），读完可点「读完了」提前继续 */
+    LaunchedEffect(myTurn) {
+        val t = myTurn
+        if (t < 0 || t !in lines.indices) return@LaunchedEffect
+        val sec = (lines[t].e - lines[t].s) / 1000.0
+        myLeft = kotlin.math.ceil(sec).toInt() + 2
+        while (myLeft > 0) {
+            delay(1000)
+            if (myTurn != t) return@LaunchedEffect
+            myLeft--
+        }
+        if (myTurn == t) roleDone(t)
     }
 
     /* 单句卡片视图与播放位置双向同步 */
@@ -889,6 +985,20 @@ private fun FamPlayerScreen(
                 }
                 Spacer(Modifier.width(8.dp))
                 Text("已听 $doneCount", fontSize = 11.sp, color = Accent2)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "跳过片头片尾",
+                    fontSize = 10.sp, maxLines = 1,
+                    fontWeight = if (skipEdge) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (skipEdge) Accent else Dim2,
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(if (skipEdge) AccentSoft else Bg3)
+                        .clickable {
+                            skipEdge = !skipEdge
+                            setPrefs.edit().putBoolean("fam_skip_edge", skipEdge).apply()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
             }
 
             /* ---------- 播放失败 ---------- */
@@ -1101,6 +1211,33 @@ private fun FamPlayerScreen(
             Surface(color = Bg2, shadowElevation = 10.dp) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
 
+                    if (myTurn >= 0) {
+                        val letter = roles.indexOf(role).let { if (it >= 0) ('A' + it) else 'A' }
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 6.dp)
+                                .clip(RoundedCornerShape(12.dp)).background(AccentSoft)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "轮到你读 · $letter · $role",
+                                    fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    if (myLeft > 0) "留出 $myLeft 秒给你读 · 读完点「读完了」"
+                                    else "读完了就点下一步",
+                                    fontSize = 10.sp, color = Dim,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                            PillBtn("🔊 听原音", primary = false) { roleListenNow(myTurn) }
+                            Spacer(Modifier.width(6.dp))
+                            PillBtn("读完了 →", primary = true) { roleDone(myTurn) }
+                        }
+                    }
                     if (waiting) {
                         Row(
                             Modifier.fillMaxWidth().padding(top = 6.dp)
@@ -1197,7 +1334,7 @@ private fun FamPlayerScreen(
                     }
 
                     Row(
-                        Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        Modifier.fillMaxWidth().padding(bottom = if (roles.isEmpty()) 8.dp else 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
@@ -1246,6 +1383,41 @@ private fun FamPlayerScreen(
                                 }
                                 .padding(horizontal = 9.dp, vertical = 7.dp)
                         )
+                    }
+
+                    /* 角色扮演：选一个角色当「我」，我的台词不自动播，留时间自己读；其余角色系统自动播 */
+                    if (roles.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("我来读", fontSize = 11.sp, color = Dim2)
+                            Spacer(Modifier.width(8.dp))
+                            Row(
+                                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                roles.forEachIndexed { idx, name ->
+                                    val on = role == name
+                                    Text(
+                                        "${'A' + idx} · $name",
+                                        fontSize = 11.sp, maxLines = 1,
+                                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (on) Accent else Body,
+                                        modifier = Modifier.clip(RoundedCornerShape(9.dp))
+                                            .background(if (on) AccentSoft else Bg3)
+                                            .border(
+                                                1.dp,
+                                                if (on) Accent.copy(alpha = 0.4f) else Color.Transparent,
+                                                RoundedCornerShape(9.dp)
+                                            )
+                                            .clickable { chooseRole(name) }
+                                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

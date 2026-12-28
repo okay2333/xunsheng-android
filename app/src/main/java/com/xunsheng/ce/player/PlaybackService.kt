@@ -53,7 +53,9 @@ class PlaybackService : MediaSessionService() {
             runCatching {
                 selfHeal(p)
                 enforceLoop(p)
+                edgeSkip(p)
                 trackAllDone(p)
+                roleTick(p)
                 countListening(p)
             }
         }
@@ -111,7 +113,7 @@ class PlaybackService : MediaSessionService() {
                     if (LoopBus.mode == LoopBus.FAM_ALL) {
                         LoopBus.onFamEvent?.invoke(1, -1)
                     } else if (LoopBus.mode == LoopBus.FAM_ACT) {
-                        // 整幕循环兜底：万一走到文件尾，回第一句接着播
+                        // 整幕循环兜底：万一走到文件尾，回第一句（跳过片头时回第一句对白）接着播
                         p.seekTo(LoopBus.lines.firstOrNull() ?: 0L)
                         p.play()
                     } else if (LoopBus.mode == LoopBus.FAM_LOOP || LoopBus.mode == LoopBus.FAM_STEP) {
@@ -220,6 +222,77 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    /**
+     * 跳过片头 / 片尾（对话前的背景音、片尾曲）。
+     * 只作用于整幕连播与整幕循环：片头直接跳到第一句，播到最后一句结束就算这一幕结束
+     * （连播 → 通知界面「本幕播完」；整幕循环 → 回到第一句对白接着播）。
+     */
+    private fun edgeSkip(p: ExoPlayer) {
+        val mode = LoopBus.mode
+        if (mode != LoopBus.FAM_ALL && mode != LoopBus.FAM_ACT) return
+        if (!LoopBus.skipEdge) return
+        val starts = LoopBus.lines
+        val ends = LoopBus.ends
+        if (starts.isEmpty() || ends.isEmpty()) return
+        if (p.playbackState != Player.STATE_READY) return
+        val aStart = starts.first()
+        val aEnd = ends.last()
+        val pos = p.currentPosition
+        if (pos < aStart - 120L) {
+            // 还在片头背景音里 → 跳到第一句对白
+            runCatching { p.seekTo(aStart) }
+            return
+        }
+        if (pos >= aEnd + 300L && p.isPlaying) {
+            if (mode == LoopBus.FAM_ALL) {
+                p.pause()
+                LoopBus.onFamEvent?.invoke(1, -1)
+            } else {
+                runCatching { p.seekTo(aStart) }
+                if (!p.playWhenReady) p.play()
+            }
+        }
+    }
+
+    /**
+     * 角色扮演：轮到用户自己读的句子不自动播，停到句首等用户读完（界面负责倒计时与「听原音」）。
+     * roleHandled 记录已经处理过的句子，防止同一句反复暂停；换句后自动清掉。
+     */
+    private fun roleTick(p: ExoPlayer) {
+        val role = LoopBus.role
+        if (role.isEmpty()) {
+            LoopBus.roleHandled = -1
+            LoopBus.roleListen = -1
+            return
+        }
+        val mode = LoopBus.mode
+        if (mode != LoopBus.FAM_ALL && mode != LoopBus.FAM_ACT) return
+        val starts = LoopBus.lines
+        val ends = LoopBus.ends
+        val sps = LoopBus.sps
+        if (starts.isEmpty() || ends.isEmpty() || sps.size != starts.size) return
+        if (p.playbackState != Player.STATE_READY) return
+        val pos = p.currentPosition
+        var i = -1
+        for (k in starts.indices) {
+            if (pos < ends[k]) { i = k; break }
+        }
+        if (i < 0) return
+        // 换句了 → 上一句的「已处理 / 听原音」标记作废
+        if (LoopBus.roleHandled != i) {
+            LoopBus.roleHandled = -1
+            LoopBus.roleListen = -1
+        }
+        if (sps[i] != role) return
+        if (LoopBus.roleListen == i) return          // 用户点了「听原音」，放行这一句
+        if (LoopBus.roleHandled == i) return         // 已经停在这一句等用户读了
+        // 我的台词：暂停并回到句首
+        if (p.isPlaying) p.pause()
+        if (pos > starts[i] + 120L) runCatching { p.seekTo(starts[i]) }
+        LoopBus.roleHandled = i
+        LoopBus.onFamEvent?.invoke(3, i)
+    }
+
     /** 整幕连播时，跨过一句的结尾就把这一句记成「已听」（界面据此打勾/统计） */
     private fun trackAllDone(p: ExoPlayer) {
         if (LoopBus.mode != LoopBus.FAM_ALL && LoopBus.mode != LoopBus.FAM_ACT) return
@@ -244,8 +317,10 @@ class PlaybackService : MediaSessionService() {
 
     private fun enforceLoop(p: ExoPlayer) {
         val mode = LoopBus.mode
-        // 整课循环 / 整幕循环都交给 ExoPlayer 自己 repeat，无缝回到开头
-        val want = if (mode == LoopBus.BOOK || mode == LoopBus.FAM_ACT) Player.REPEAT_MODE_ALL
+        // 整课循环交给 ExoPlayer 自己 repeat；整幕循环只有在「不跳过片头片尾」时才整文件 repeat，
+        // 跳过时由 edgeSkip 在最后一句播完处回卷到第一句对白
+        val want = if (mode == LoopBus.BOOK || (mode == LoopBus.FAM_ACT && !LoopBus.skipEdge))
+                       Player.REPEAT_MODE_ALL
                    else Player.REPEAT_MODE_OFF
         if (p.repeatMode != want) p.repeatMode = want
         if (mode == LoopBus.OFF || mode == LoopBus.BOOK || mode == LoopBus.FAM_ALL || mode == LoopBus.FAM_ACT) return

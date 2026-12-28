@@ -61,6 +61,7 @@ object LoopBus {
      *  0 = 逐句过关播满遍数已暂停（等用户点「再听一遍 / 下一句」）
      *  1 = 整幕连播播完（下标 -1）
      *  2 = 这一句完整播完了一遍（界面据此标「已听」）
+     *  3 = 角色扮演：轮到你读，播放器已停在这句句首
      */
     @Volatile
     var onFamEvent: ((Int, Int) -> Unit)? = null
@@ -71,6 +72,26 @@ object LoopBus {
      */
     @Volatile
     var holdUntil: Long = 0L
+
+    /** 精听：每句的说话人（与 lines / ends 一一对应，来自剧本角色名） */
+    @Volatile
+    var sps: Array<String> = emptyArray()
+
+    /** 角色扮演：用户要自己读的角色名（空 = 关闭） */
+    @Volatile
+    var role: String = ""
+
+    /** 角色扮演：「听原音」放行中的句子下标（-1 = 无） */
+    @Volatile
+    var roleListen: Int = -1
+
+    /** 角色扮演：已处理过的句子下标（已停住等用户读 / 已听完原音），-1 = 无 */
+    @Volatile
+    var roleHandled: Int = -1
+
+    /** 跳过片头片尾（对话前的背景音、片尾曲）：默认开启，可关闭 */
+    @Volatile
+    var skipEdge: Boolean = true
 
     /** 服务里当前已装载的课，避免切 tab 回来时重新装载、把播放位置清掉 */
     @Volatile
