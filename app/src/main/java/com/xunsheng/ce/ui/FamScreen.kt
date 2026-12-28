@@ -565,7 +565,7 @@ private fun FamPlayerScreen(
     /** 逐句过关：本句临时语速（0f = 用全局语速 speed）；离开这句自动恢复全局语速 */
     var lineSpeed by remember { mutableStateOf(0f) }
     /** 逐句过关：这一句已经听了几遍（每读完一遍 +1） */
-    var playedNow by remember { mutableIntStateOf(1) }
+    var playedNow by remember { mutableIntStateOf(0) }
     var finished by remember { mutableStateOf(false) }
     var errMsg by remember { mutableStateOf<String?>(null) }
     var doneVer by remember { mutableIntStateOf(0) }
@@ -629,7 +629,7 @@ private fun FamPlayerScreen(
         waiting = false
         finished = false
         lineSpeed = 0f
-        playedNow = 1
+        playedNow = 0
         myTurn = -1
         LoopBus.roleHandled = -1
         LoopBus.roleListen = -1
@@ -764,7 +764,7 @@ private fun FamPlayerScreen(
         waiting = false
         finished = false
         lineSpeed = 0f
-        playedNow = 1
+        playedNow = 0
         controller?.playbackParameters = PlaybackParameters(speed)
         controller?.seekTo(lines[idx].s)
         if (play) controller?.play()
@@ -783,7 +783,7 @@ private fun FamPlayerScreen(
         waiting = false
         finished = false
         lineSpeed = 0f
-        playedNow = 1
+        playedNow = 0
         // 角色扮演只在连播 / 整幕循环下有意义
         if (m == FamMode.LOOP || m == FamMode.STEP) role = ""
         val c = controller ?: return
@@ -1245,8 +1245,9 @@ private fun FamPlayerScreen(
                             PillBtn("读完了 →", primary = true) { roleDone(myTurn) }
                         }
                     }
-                    if (waiting) {
+                    if (mode == FamMode.STEP && !finished) {
                         val effSpeed = if (lineSpeed > 0f) lineSpeed else speed
+                        val playingLine = isPlaying
                         Column(
                             Modifier.fillMaxWidth().padding(top = 8.dp)
                                 .clip(RoundedCornerShape(14.dp)).background(AccentSoft)
@@ -1260,17 +1261,33 @@ private fun FamPlayerScreen(
                                 ) { Text("🎧", fontSize = 11.sp) }
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("本句已听完", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Ink)
                                     Text(
-                                        if (effSpeed < 1f) "已放慢到 ${spd(effSpeed)}，再听一遍会更容易听懂"
-                                        else "没听清就降点语速再听一遍，听懂了直接去下一句",
+                                        when {
+                                            playingLine -> "正在播放本句…"
+                                            waiting -> "本句已听完"
+                                            else -> "已暂停"
+                                        },
+                                        fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Ink
+                                    )
+                                    Text(
+                                        when {
+                                            playingLine && effSpeed < 1f -> "正在用 ${spd(effSpeed)} 慢速播放，播完自动停住"
+                                            playingLine -> "播完会自动停住，再决定重听还是下一句"
+                                            waiting && effSpeed < 1f -> "已放慢到 ${spd(effSpeed)}，再听一遍会更容易听懂"
+                                            waiting -> "没听清就降点语速再听一遍，听懂了直接去下一句"
+                                            else -> "点「重新听本句」从头再听，或直接去下一句"
+                                        },
                                         fontSize = 10.sp, color = Dim, lineHeight = 14.sp,
                                         modifier = Modifier.padding(top = 2.dp)
                                     )
                                 }
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    "已听 $playedNow 遍",
+                                    when {
+                                        playedNow > 0 -> "已听 $playedNow 遍"
+                                        playingLine -> "播放中"
+                                        else -> "第 1 遍"
+                                    },
                                     fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Accent,
                                     modifier = Modifier.clip(RoundedCornerShape(50)).background(Bg2)
                                         .padding(horizontal = 7.dp, vertical = 3.dp)
@@ -1318,7 +1335,7 @@ private fun FamPlayerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    if (effSpeed == 1f) "↻ 再听一遍" else "↻ 用 ${spd(effSpeed)} 再听一遍",
+                                    if (effSpeed == 1f) "↻ 重新听本句" else "↻ 用 ${spd(effSpeed)} 重听",
                                     fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Accent,
                                     textAlign = TextAlign.Center, maxLines = 1,
                                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
@@ -1378,7 +1395,7 @@ private fun FamPlayerScreen(
                                 waiting = false
                                 finished = false
                                 lineSpeed = 0f
-                                playedNow = 1
+                                playedNow = 0
                                 controller?.playbackParameters = PlaybackParameters(speed)
                             }
                         },
