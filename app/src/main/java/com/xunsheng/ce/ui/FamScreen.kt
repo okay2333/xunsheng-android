@@ -119,10 +119,8 @@ enum class FamSub(val label: String) { BLIND("盲听"), EN("英文"), BOTH("双�
 enum class FamView(val label: String, val hint: String) { LYRICS("歌词", "歌词"), CARD("单句", "单句") }
 
 /** 逐句过关：一句播完后停顿几秒再自动进下一句，给跟读和回忆留时间 */
-private const val STEP_GAP_SEC = 3
 
 private val FAM_SPEEDS = listOf(0.75f, 1f, 1.25f, 1.5f)
-private val FAM_TARGETS = listOf(1, 2, 3, 5)
 
 @Composable
 fun FamScreen(holder: PlayerHolder, store: StatsStore, speaker: Speaker) {
@@ -543,9 +541,6 @@ private fun FamPlayerScreen(
                 .getOrDefault(FamMode.STEP)
         )
     }
-    var target by remember {
-        mutableIntStateOf(setPrefs.getInt("fam_target", 3).let { if (it in FAM_TARGETS) it else 3 })
-    }
     var speed by remember {
         mutableStateOf(setPrefs.getFloat("fam_speed", 1f).let { if (it in FAM_SPEEDS) it else 1f })
     }
@@ -573,8 +568,6 @@ private fun FamPlayerScreen(
                 .getOrDefault(FamView.LYRICS)
         )
     }
-    var waitLeft by remember { mutableIntStateOf(0) }
-    var playedNow by remember { mutableIntStateOf(0) }
     /** 跳过片头（对话前的背景音），默认开启；片尾照常播 */
     var skipEdge by remember { mutableStateOf(setPrefs.getBoolean("fam_skip_edge", true)) }
     /** 角色扮演：我自己读的角色名（空 = 关闭，整幕连播/整幕循环时生效） */
@@ -619,7 +612,7 @@ private fun FamPlayerScreen(
         LoopBus.ends = ends
         LoopBus.sps = lines.map { it.sp }.toTypedArray()
         LoopBus.skipEdge = skipEdge
-        LoopBus.loopTarget = target
+        LoopBus.loopTarget = 1      // 逐句过关：每句只自动播一遍，之后由用户决定再听还是下一句
         LoopBus.loopDone = 0
         LoopBus.holdUntil = 0
         LoopBus.update(mode.code, starts)
@@ -694,10 +687,8 @@ private fun FamPlayerScreen(
         c.addListener(l)
         LoopBus.onFamEvent = { ev, idx ->
             when (ev) {
-                0 -> {                 // 一遍播完：停下来留 3 秒（每一遍都停）
+                0 -> {                 // 逐句过关：这一句读完了一遍，已停住等用户选择（再听一遍 / 下一句）
                     waiting = true
-                    waitLeft = STEP_GAP_SEC
-                    playedNow = LoopBus.loopDone
                     if (idx >= 0) current = idx
                 }
                 1 -> finished = true  // 整幕播完
@@ -822,6 +813,15 @@ private fun FamPlayerScreen(
         }
     }
 
+    /* 逐句过关：从本句句首再播一遍（播完一遍又会停住） */
+    fun replayLine() {
+        waiting = false
+        LoopBus.holdUntil = 0
+        LoopBus.loopDone = 0
+        controller?.seekTo(lines.getOrNull(current)?.s ?: 0L)
+        controller?.play()
+    }
+
     fun togglePlay() {
         val c = controller ?: return
         if (c.isPlaying) {
@@ -835,6 +835,10 @@ private fun FamPlayerScreen(
         }
         if (myTurn >= 0 && myTurn == current) {   // 轮到我读时按播放 = 听原音
             roleListenNow(myTurn)
+            return
+        }
+        if (waiting) {                            // 逐句过关停在句尾时按播放 = 再听一遍本句
+            replayLine()
             return
         }
         LoopBus.anchor = current
@@ -853,26 +857,6 @@ private fun FamPlayerScreen(
             finished = true
             controller?.pause()
         }
-    }
-
-    /* 暂停时重放本句（遍数继续累加） */
-    fun replayLine() {
-        waiting = false
-        LoopBus.holdUntil = 0
-        controller?.seekTo(lines.getOrNull(current)?.s ?: 0L)
-        controller?.play()
-    }
-
-    /* 逐句过关：每遍之间停 STEP_GAP_SEC 秒；
-       还没到设定遍数 → 同句再来一遍，已到 → 进入下一句（点「再听」可打断自动继续） */
-    LaunchedEffect(waiting) {
-        if (!waiting) return@LaunchedEffect
-        while (waiting && waitLeft > 0) {
-            delay(1000)
-            waitLeft--
-        }
-        if (!waiting) return@LaunchedEffect
-        if (playedNow >= LoopBus.loopTarget.coerceAtLeast(1)) goNext() else replayLine()
     }
 
     /* 角色扮演：轮到我读时按句子时长留出跟读时间（句长 + 2 秒），读完可点「读完了」提前继续 */
@@ -1245,19 +1229,14 @@ private fun FamPlayerScreen(
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val more = playedNow >= target
-                            Text(
-                                if (more) "已播 $target 遍 · $waitLeft 秒后进入下一句"
-                                else "第 $playedNow / $target 遍 · $waitLeft 秒后重播本句",
-                                fontSize = 11.5.sp, color = Ink,
-                                modifier = Modifier.weight(1f)
-                            )
-                            PillBtn(if (more) "↻ 再听" else "跳过停顿", primary = false) {
-                                if (more) LoopBus.loopDone = 0
-                                replayLine()
+                            Column(Modifier.weight(1f)) {
+                                Text("本句听完了一遍", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                                Text("再听一遍，还是听懂了去下一句？", fontSize = 10.sp, color = Dim,
+                                    modifier = Modifier.padding(top = 2.dp))
                             }
+                            PillBtn("↻ 再听一遍", primary = false) { replayLine() }
                             Spacer(Modifier.width(6.dp))
-                            PillBtn("下一句 →", primary = true) { goNext() }
+                            PillBtn("听懂了，下一句 →", primary = true) { goNext() }
                         }
                     }
                     if (finished) {
@@ -1356,22 +1335,6 @@ private fun FamPlayerScreen(
                             }
                         }
                         Spacer(Modifier.width(6.dp))
-                        if (mode == FamMode.STEP) {
-                            Text(
-                                "$target 遍", fontSize = 11.5.sp, color = Ink,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(Bg3)
-                                    .clickable {
-                                        val i = (FAM_TARGETS.indexOf(target) + 1) % FAM_TARGETS.size
-                                        target = FAM_TARGETS[i]
-                                        LoopBus.loopTarget = target
-                                        LoopBus.loopDone = 0
-                                        setPrefs.edit().putInt("fam_target", target).apply()
-                                    }
-                                    .padding(horizontal = 9.dp, vertical = 7.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                        }
                         Text(
                             spd(speed), fontSize = 11.5.sp, color = Ink, fontWeight = FontWeight.Medium,
                             modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(Bg3)

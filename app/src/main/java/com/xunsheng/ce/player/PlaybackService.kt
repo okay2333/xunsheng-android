@@ -334,10 +334,9 @@ class PlaybackService : MediaSessionService() {
                 LoopBus.onFamEvent?.invoke(2, i)
                 runCatching { p.seekTo(start) }
                 if (mode == LoopBus.FAM_STEP) {
-                    // 逐句过关：每播完一遍就停 STEP_HOLD_MS，停完再决定「同句再来一遍」还是「下一句」
+                    // 逐句过关：每句自动播一遍就停住（不自动续播），由用户在界面上选「再听一遍」或「下一句」
                     LoopBus.loopDone += 1
                     p.pause()
-                    LoopBus.holdUntil = System.currentTimeMillis() + STEP_HOLD_MS
                     LoopBus.onFamEvent?.invoke(0, i)
                     return
                 }
@@ -403,7 +402,5 @@ class PlaybackService : MediaSessionService() {
     companion object {
         private const val CHANNEL_ID = "xunsheng_playback"
         private const val NOTIF_ID = 1001
-        /** 逐句过关：一句播完后停顿多久才继续（毫秒） */
-        private const val STEP_HOLD_MS = 3000L
     }
 }
