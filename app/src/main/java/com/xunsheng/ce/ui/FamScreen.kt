@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -578,6 +579,10 @@ private fun FamPlayerScreen(
     }
     /** 跳过片头（对话前的背景音），默认开启；片尾照常播 */
     var skipEdge by remember { mutableStateOf(setPrefs.getBoolean("fam_skip_edge", true)) }
+    /** 复读区间：起点 A / 终点 B 的句子下标（-1 未选 / 未选完），以及是否正在区间内循环 */
+    var selA by remember(act.f) { mutableIntStateOf(-1) }
+    var selB by remember(act.f) { mutableIntStateOf(-1) }
+    var rangeLoop by remember(act.f) { mutableStateOf(false) }
     /** 角色扮演：我自己读的角色名（空 = 关闭，整幕连播/整幕循环时生效） */
     var role by remember(act.f) { mutableStateOf("") }
     /** 角色扮演：轮到我读的句子下标 + 倒计时秒数 */
@@ -729,6 +734,24 @@ private fun FamPlayerScreen(
             if (c.currentPosition >= 0) posSec = pos
             if (c.duration > 0) durSec = c.duration / 1000.0
             if (myTurn >= 0 && LoopBus.roleHandled != myTurn) myTurn = -1
+            /* 区间循环（连播 / 整幕循环）：播过终点 B 句的句尾就回到起点 A 句 */
+            if (rangeLoop && selA >= 0 && selB >= selA && (mode == FamMode.ALL || mode == FamMode.ACT) && c.isPlaying) {
+                val endB = lines.getOrNull(selB)?.e ?: Long.MAX_VALUE
+                if (c.currentPosition > endB + 60 && selA in lines.indices) {
+                    // 回到 A 句开头接着播（不重建播放器）
+                    val a = selA
+                    current = a
+                    LoopBus.anchor = a
+                    LoopBus.loopDone = 0
+                    LoopBus.holdUntil = 0
+                    waiting = false
+                    lineSpeed = 0f
+                    playedNow = 0
+                    runCatching { c.playbackParameters = PlaybackParameters(speed) }
+                    runCatching { c.seekTo(lines[a].s) }
+                    if (!c.playWhenReady) c.play()
+                }
+            }
             if (c.isPlaying) {
                 val i = if (mode == FamMode.ALL || mode == FamMode.ACT) {
                     lines.indexOfLast { it.s <= (pos * 1000).toLong() + 60 }
@@ -754,6 +777,7 @@ private fun FamPlayerScreen(
     fun jumpTo(i: Int, play: Boolean = true) {
         if (lines.isEmpty()) return
         val idx = i.coerceIn(0, lines.lastIndex)
+        if (rangeLoop && selB >= selA && selA >= 0 && (idx < selA || idx > selB)) rangeLoop = false
         current = idx
         LoopBus.anchor = idx
         LoopBus.loopDone = 0
@@ -768,6 +792,45 @@ private fun FamPlayerScreen(
         controller?.playbackParameters = PlaybackParameters(speed)
         controller?.seekTo(lines[idx].s)
         if (play) controller?.play()
+    }
+
+    /* 复读区间：长按句子——第一下设起点 A，再长按一句设终点 B（B 在 A 前面会自动交换）；再长按从头重选 */
+    fun markBoundary(i: Int) {
+        if (i !in lines.indices) return
+        if (selA < 0 || selB >= 0) {
+            selA = i; selB = -1; rangeLoop = false
+            Toast.makeText(ctx, "已设起点：第 ${i + 1} 句，再长按一句设为终点", Toast.LENGTH_SHORT).show()
+        } else if (i == selA) {
+            selA = -1; selB = -1; rangeLoop = false
+            Toast.makeText(ctx, "已取消复读区间", Toast.LENGTH_SHORT).show()
+        } else {
+            val a = minOf(selA, i); val b = maxOf(selA, i)
+            selA = a; selB = b
+            Toast.makeText(ctx, "复读区间：第 ${a + 1}–${b + 1} 句（共 ${b - a + 1} 句）", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /* 区间内循环：从 A 句开始，听完 B 句回到 A 句 */
+    fun startRangeLoop() {
+        if (selA < 0 || selB < selA) return
+        rangeLoop = true
+        jumpTo(selA)
+    }
+
+    /* 跳过本区间：直接去 B 句的下一句 */
+    fun skipRange() {
+        rangeLoop = false
+        val to = if (selB >= 0) selB + 1 else current + 1
+        if (to <= lines.lastIndex) jumpTo(to)
+        else if (actIdx + 1 < ep.acts.size) onSwitchAct(actIdx + 1)
+        else {
+            finished = true
+            controller?.pause()
+        }
+    }
+
+    fun clearRange() {
+        selA = -1; selB = -1; rangeLoop = false
     }
 
     fun applyMode(m: FamMode) {
@@ -872,6 +935,10 @@ private fun FamPlayerScreen(
     }
 
     fun goNext() {
+        if (rangeLoop && selA >= 0 && selB >= selA) {
+            // 区间循环：在 B 句（或已经跑到区间外）就回到 A 句重新来；否则正常下一句
+            if (current >= selB || current < selA) { jumpTo(selA); return }
+        }
         if (current < lines.lastIndex) {
             jumpTo(current + 1)
         } else if (actIdx + 1 < ep.acts.size) {
@@ -1058,7 +1125,10 @@ private fun FamPlayerScreen(
                                     if (active) Accent.copy(alpha = 0.45f) else Color.Transparent,
                                     RoundedCornerShape(14.dp)
                                 )
-                                .clickable { jumpTo(i) }
+                                .combinedClickable(
+                                    onClick = { jumpTo(i) },
+                                    onLongClick = { markBoundary(i) }
+                                )
                                 .padding(horizontal = 10.dp, vertical = 10.dp)
                         ) {
                             // 左边：句序
@@ -1158,8 +1228,11 @@ private fun FamPlayerScreen(
                                 if (page == current) Accent.copy(alpha = 0.45f) else Line,
                                 RoundedCornerShape(20.dp)
                             )
-                            // 盲听时整张卡点一下就能偷看字幕，不用对准文字
-                            .clickable(enabled = !showEn) { revealed[page] = true }
+                            // 盲听时整张卡点一下就能偷看字幕，不用对准文字；长按设复读区间
+                            .combinedClickable(
+                                onClick = { if (!showEn) revealed[page] = true },
+                                onLongClick = { markBoundary(page) }
+                            )
                             .padding(horizontal = 18.dp, vertical = 18.dp)
                     ) {
                         Text("第 ${page + 1} / ${lines.size} 句", fontSize = 11.sp, color = Dim2)
@@ -1217,6 +1290,61 @@ private fun FamPlayerScreen(
             /* ---------- 底部控制 ---------- */
             Surface(color = Bg2, shadowElevation = 10.dp) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+
+                    /* 复读区间条：长按句子选 A→B，然后循环本区间或跳过它 */
+                    if (selA >= 0) {
+                        val ready = selB >= selA
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 8.dp)
+                                .clip(RoundedCornerShape(12.dp)).background(Accent2Soft)
+                                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (ready) "复读区间 · 第 ${selA + 1}–${selB + 1} 句（${selB - selA + 1} 句）"
+                                    else "复读区间 · 已选起点 第 ${selA + 1} 句",
+                                    fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Ink,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    when {
+                                        !ready -> "长按另一句设为终点（长按起点可取消）"
+                                        rangeLoop -> "区间循环中 · 听完第 ${selB + 1} 句回到第 ${selA + 1} 句"
+                                        else -> "长按句子可重选区间"
+                                    },
+                                    fontSize = 9.5.sp, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                            if (ready) {
+                                Text(
+                                    if (rangeLoop) "循环中 ✓" else "↻ 循环区间",
+                                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                    color = if (rangeLoop) Color.White else Accent2,
+                                    modifier = Modifier.clip(RoundedCornerShape(9.dp))
+                                        .background(if (rangeLoop) Accent2 else Bg2)
+                                        .clickable { if (rangeLoop) rangeLoop = false else startRangeLoop() }
+                                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "跳过 →",
+                                    fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Body,
+                                    modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(Bg2)
+                                        .clickable { skipRange() }
+                                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "✕", fontSize = 12.sp, color = Dim,
+                                modifier = Modifier.clip(RoundedCornerShape(50))
+                                    .clickable { clearRange() }
+                                    .padding(horizontal = 7.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
 
                     if (myTurn >= 0) {
                         val letter = roles.indexOf(role).let { if (it >= 0) ('A' + it) else 'A' }
@@ -1345,7 +1473,8 @@ private fun FamPlayerScreen(
                                         .padding(vertical = 9.dp)
                                 )
                                 Text(
-                                    "听懂了 · 下一句 →",
+                                    if (rangeLoop && selB >= selA && current >= selB) "↻ 回到第 ${selA + 1} 句"
+                                    else "听懂了 · 下一句 →",
                                     fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
                                     textAlign = TextAlign.Center, maxLines = 1,
                                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
@@ -1396,6 +1525,7 @@ private fun FamPlayerScreen(
                                 finished = false
                                 lineSpeed = 0f
                                 playedNow = 0
+                                if (rangeLoop && selB >= selA && selA >= 0 && (i < selA || i > selB)) rangeLoop = false
                                 controller?.playbackParameters = PlaybackParameters(speed)
                             }
                         },
